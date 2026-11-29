@@ -88,7 +88,8 @@ pub struct Engine {
 pub const SEEK_ID: u64 = 9001;
 /// `request_id` of adding a subtitle file, so a file that cannot be read is reported.
 pub const SUB_ID: u64 = 9002;
-/// `request_id` of the picture filter (turn and colours), so a refusal is reported.
+/// `request_id` of the first picture filter (turn and colours); each later one
+/// counts up from it, so every id from here on belongs to a filter.
 pub const FILTER_ID: u64 = 9003;
 
 impl Engine {
@@ -126,8 +127,8 @@ impl Engine {
         self.command_with_id(vec![json!("sub-add"), json!(path), json!("select")], SUB_ID);
     }
     /// Replace the video filters with this one; empty removes them.
-    pub fn set_filter(&self, filter: &str) {
-        self.command_with_id(vec![json!("set_property"), json!("vf"), json!(filter)], FILTER_ID);
+    pub fn set_filter(&self, filter: &str, seq: u64) {
+        self.command_with_id(vec![json!("set_property"), json!("vf"), json!(filter)], FILTER_ID + seq);
     }
     pub fn frame_step(&self) {
         self.command(vec![json!("frame-step")]);

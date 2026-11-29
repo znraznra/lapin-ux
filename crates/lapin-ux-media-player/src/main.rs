@@ -442,6 +442,9 @@ struct App {
     /// A load was sent and mpv has not said it started yet, so an end-of-file
     /// that arrives now belongs to the file being replaced.
     awaiting_start: bool,
+    /// Set while the item on now is held for an engine that is still starting;
+    /// the value says whether starting it counts as a play.
+    waiting: Option<bool>,
     /// Files in a row that failed to play, so the queue stops instead of looping.
     fail_streak: usize,
     /// Last position mpv reported, to go back to when it refuses a seek.
@@ -489,8 +492,11 @@ struct App {
     track_rotation: u16,
     /// Colour controls, in the order of `video::COLOURS`.
     colours: [i16; 5],
-    /// The picture filter the video engine was last given.
-    sent_filter: String,
+    /// The picture filter the video engine was last given; `None` once it
+    /// refused that one, so the next change sends it again.
+    sent_filter: Option<String>,
+    /// Tells the answers to successive filters apart.
+    filter_seq: u64,
     tune: [f64; 4],
 }
 
@@ -509,6 +515,29 @@ fn device_path() -> PathBuf {
 
 fn favourites_path() -> PathBuf {
     engine::config_dir().join("favourites.json")
+}
+
+/// Where a queue item goes while the two engines may still be starting.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Route {
+    Video,
+    Music,
+    /// Held until the engine it needs has started or failed.
+    Wait,
+}
+
+/// Videos belong to the video engine. They go to the music process, which opens
+/// mpv's own window, only once the video engine has failed. Music never waits.
+fn route(video_file: bool, video_ready: bool, video_failed: bool, music_pending: bool) -> Route {
+    if !video_file {
+        Route::Music
+    } else if video_ready {
+        Route::Video
+    } else if !video_failed || music_pending {
+        Route::Wait
+    } else {
+        Route::Music
+    }
 }
 
 fn pseudo_random(n: usize) -> usize {
@@ -537,8 +566,22 @@ fn run_scan(roots: Vec<PathBuf>) -> (Vec<Track>, usize) {
 
 impl App {
     fn play_index(&mut self, i: usize) {
+        self.dispatch(i, true);
+    }
+
+    /// Starts item `i` of the queue on the engine it belongs to. `count` is false
+    /// when the same play is started again on the other engine.
+    fn dispatch(&mut self, i: usize, count: bool) {
         let Some(item) = self.queue.get(i).cloned() else { return };
-        let use_video = item.kind == Kind::Video && self.video.is_some();
+        // a newer choice replaces a held one
+        if self.waiting.is_some() {
+            self.finish_playback();
+        }
+        let route = route(item.kind == Kind::Video, self.video.is_some(), self.video_failed, self.music_pending());
+        if route == Route::Wait {
+            return self.hold(i, item, count);
+        }
+        let use_video = route == Route::Video;
         let Some(engine) = (if use_video { self.video.clone() } else { self.engine.clone() }) else {
             self.notice = Some(self.problem.clone().unwrap_or_else(|| "The player engine is still starting.".into()));
             return;
@@ -568,12 +611,47 @@ impl App {
         engine.load(&item.target);
         // Only files on this computer are counted; an address typed in or a
         // station is never written to disk.
-        if !item.stream {
+        if count && !item.stream {
             *self.plays.entry(item.target).or_insert(0) += 1;
             if let Some(dir) = plays_path().parent() {
                 let _ = std::fs::create_dir_all(dir);
             }
             let _ = std::fs::write(plays_path(), serde_json::to_string(&self.plays).unwrap_or_default());
+        }
+    }
+
+    /// The music process has neither started nor failed yet.
+    fn music_pending(&self) -> bool {
+        self.engine.is_none() && self.problem.is_none()
+    }
+
+    /// Keeps item `i` as the one on now until the engine it needs has started.
+    fn hold(&mut self, i: usize, item: Item, count: bool) {
+        for e in [&self.engine, &self.video].into_iter().flatten() {
+            e.stop();
+        }
+        self.finish_playback();
+        self.index = Some(i);
+        self.station = None;
+        self.now = Now { title: item.title, artist: item.artist, ..Default::default() };
+        self.confirmed_pos = 0.0;
+        self.awaiting_start = true;
+        self.waiting = Some(count);
+        let starting = if self.video_failed {
+            "The player engine is still starting."
+        } else {
+            self.section = Section::Videos;
+            "The video engine is starting."
+        };
+        self.notice = Some(starting.into());
+    }
+
+    /// Starts the held item once there is an engine, or none, for it to go to.
+    fn resume(&mut self) {
+        let (Some(count), Some(i)) = (self.waiting, self.index) else { return };
+        let video_file = self.queue.get(i).is_some_and(|q| q.kind == Kind::Video);
+        if route(video_file, self.video.is_some(), self.video_failed, self.music_pending()) != Route::Wait {
+            self.dispatch(i, count);
         }
     }
 
@@ -594,6 +672,9 @@ impl App {
         self.video_on = false;
         self.frame = None;
         self.clear_media();
+        if self.waiting.take().is_some() {
+            self.notice = None;
+        }
     }
 
     /// Move to another item. `ended` means the current one finished by itself;
@@ -660,6 +741,7 @@ impl App {
                 self.pending_device = std::fs::read_to_string(device_path()).ok().map(|d| d.trim().to_string()).filter(|d| !d.is_empty() && d != "auto");
                 self.engine = Some(eng);
                 self.problem = None;
+                self.resume();
                 self.start_queue();
             }
             E::Pause(p) => self.now.paused = p,
@@ -688,8 +770,12 @@ impl App {
                     self.notice = Some(format!("The player did not accept that jump ({why})."));
                 } else if id == engine::SUB_ID {
                     self.notice = Some(format!("That subtitle file could not be loaded ({why})."));
-                } else if id == engine::FILTER_ID {
+                } else if id >= engine::FILTER_ID {
                     self.notice = Some(format!("That picture setting could not be applied ({why})."));
+                    // a late answer about an older filter says nothing about the newest one
+                    if id == engine::FILTER_ID + self.filter_seq {
+                        self.sent_filter = None;
+                    }
                 }
             }
             E::FrameRotation(degrees) => {
@@ -754,12 +840,17 @@ impl App {
             E::Failed(why) => {
                 self.engine = None;
                 self.problem = Some(why);
+                self.resume();
             }
         }
     }
 
     /// The engine that plays what is on now: the video one while a video is shown.
     fn active(&self) -> Option<engine::Engine> {
+        // a held item is on no engine yet
+        if self.waiting.is_some() {
+            return None;
+        }
         if self.video_on { self.video.clone() } else { self.engine.clone() }
     }
 
@@ -797,15 +888,17 @@ impl App {
                 // a new engine knows nothing of the turn or filter the last one had
                 self.frame_rotation = 0;
                 self.track_rotation = 0;
-                self.sent_filter.clear();
+                self.sent_filter = Some(String::new());
                 self.apply_picture_settings();
+                self.resume();
                 self.start_queue();
             }
             video::Out::Event(E::Failed(why)) => self.video_gone(&why),
             video::Out::Unavailable(why) => self.video_gone(&why),
             video::Out::Event(e) => {
-                // the turn is followed even when nothing plays, so the next file cannot inherit a stale one
-                if self.video_on || matches!(e, E::FrameRotation(_) | E::TrackRotation(_)) {
+                // the turn is followed even when nothing plays, so the next file cannot inherit a stale one,
+                // and a refused filter is reported even when it was sent between files
+                if self.video_on || matches!(e, E::FrameRotation(_) | E::TrackRotation(_)) || matches!(e, E::Rejected { id, .. } if id >= engine::FILTER_ID) {
                     self.engine_event(e);
                 }
             }
@@ -821,10 +914,16 @@ impl App {
     fn video_gone(&mut self, why: &str) {
         self.video = None;
         self.video_failed = true;
+        let interrupted = if self.video_on { self.index } else { None };
         if self.video_on {
             self.finish_playback();
         }
         self.fallback = Some(format!("Video cannot be shown inside this window ({why}). Videos open in their own window instead."));
+        match interrupted {
+            // the same play, started again from the beginning in mpv's own window
+            Some(i) => self.dispatch(i, false),
+            None => self.resume(),
+        }
         self.start_queue();
     }
 
@@ -925,6 +1024,9 @@ impl App {
                 }
             }
             Action::ClearQueue => {
+                if self.waiting.is_some() {
+                    self.finish_playback();
+                }
                 self.queue.clear();
                 self.index = None;
             }
@@ -1073,9 +1175,10 @@ impl App {
         let Some(e) = &self.video else { return };
         let turn = video::picture_turn(video::file_turn(self.frame_rotation, self.track_rotation), self.rotation);
         let filter = video::picture_filter(turn, &self.colours);
-        if filter != self.sent_filter {
-            e.set_filter(&filter);
-            self.sent_filter = filter;
+        if self.sent_filter.as_ref() != Some(&filter) {
+            self.filter_seq += 1;
+            e.set_filter(&filter, self.filter_seq);
+            self.sent_filter = Some(filter);
         }
     }
 
@@ -1320,13 +1423,17 @@ impl App {
         }
         let volume = slider(0.0..=100.0f32, self.volume.min(100.0) as f32, Message::Volume).name("Volume").class(lapin_ux_ui::slider()).width(Length::Fixed(110.0));
         let vol_icon = if self.muted || self.volume <= 0.0 { "audio-volume-muted-symbolic" } else { "audio-volume-high-symbolic" };
-        let right = row::with_capacity(5)
+        let mut right = row::with_capacity(5)
             .spacing(4)
             .align_y(Alignment::Center)
             .push(icon_btn(vol_icon, "Mute", Message::Do(Action::Mute)))
-            .push(volume)
-            .push(icon_btn("audio-speakers-symbolic", "Output device", Message::Do(Action::ToggleDevices)).selected(self.show_devices))
-            .push(icon_btn("view-list-symbolic", "Queue", Message::Do(Action::ToggleQueue)).selected(self.show_queue || self.inline_queue()));
+            .push(volume);
+        // full screen shows only the picture and these controls, so there is no panel to open
+        if !self.fullscreen {
+            right = right
+                .push(icon_btn("audio-speakers-symbolic", "Output device", Message::Do(Action::ToggleDevices)).selected(self.show_devices))
+                .push(icon_btn("view-list-symbolic", "Queue", Message::Do(Action::ToggleQueue)).selected(self.show_queue || self.inline_queue()));
+        }
         let bar = row::with_capacity(3).spacing(20).align_y(Alignment::Center).push(left).push(container(card).width(Length::FillPortion(3)).padding([6, 12]).class(theme::Container::Card)).push(right);
         container(lapin_ux_ui::a11y::group("Playback controls", bar)).padding([6, 12]).width(Length::Fill).into()
     }
@@ -1775,7 +1882,7 @@ impl App {
             Message::Engine(e) => {
                 // while a video plays the music engine only reports itself and the outputs
                 use engine::Event as E;
-                if !self.video_on || matches!(e, E::Ready(_) | E::Failed(_) | E::Devices(_) | E::Device(_)) {
+                if (!self.video_on && self.waiting.is_none()) || matches!(e, E::Ready(_) | E::Failed(_) | E::Devices(_) | E::Device(_)) {
                     self.engine_event(e);
                 }
             }
@@ -2124,6 +2231,7 @@ impl cosmic::Application for App {
                 .map(|m| m.into_iter().filter(|(k, _)| !k.contains("://")).collect())
                 .unwrap_or_default(),
             awaiting_start: false,
+            waiting: None,
             fail_streak: 0,
             confirmed_pos: 0.0,
             stations_error: false,
@@ -2152,7 +2260,8 @@ impl cosmic::Application for App {
             frame_rotation: 0,
             track_rotation: 0,
             colours: [0; 5],
-            sent_filter: String::new(),
+            sent_filter: Some(String::new()),
+            filter_seq: 0,
             tune: TUNES.map(video::Tune::default_value),
         };
         match library::load_stations() {
@@ -2328,6 +2437,20 @@ fn main() -> cosmic::iced::Result {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn videos_wait_for_the_video_engine_and_fall_back_only_when_it_failed() {
+        // (video file, video ready, video failed, music process still starting)
+        assert_eq!(route(true, true, false, false), Route::Video);
+        assert_eq!(route(true, true, false, true), Route::Video);
+        assert_eq!(route(true, false, false, false), Route::Wait);
+        assert_eq!(route(true, false, false, true), Route::Wait);
+        assert_eq!(route(true, false, true, true), Route::Wait);
+        assert_eq!(route(true, false, true, false), Route::Music);
+        // music is never held back
+        assert_eq!(route(false, false, false, true), Route::Music);
+        assert_eq!(route(false, true, false, false), Route::Music);
+    }
 
     #[test]
     fn file_addresses_are_decoded() {

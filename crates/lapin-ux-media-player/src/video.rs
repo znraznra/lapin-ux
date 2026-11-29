@@ -440,6 +440,9 @@ enum Msg {
 
 /// Frames waiting between the thread and the window; more are not drawn.
 const MAX_PENDING_FRAMES: usize = 2;
+/// Failed pictures in a row before the engine is given up (about three seconds
+/// when only the timeout retries, less while a video plays).
+const MAX_FAILED_DRAWS: u32 = 30;
 
 /// One picture on its way to the window. Dropping it frees its place in line,
 /// so pictures still waiting in the window's own queue stay counted.
@@ -522,7 +525,11 @@ struct Player {
     file_open: bool,
     /// A picture was taken without being drawn and still has to be shown.
     owed: bool,
-    buf: Vec<u8>,
+    /// Pictures in a row that mpv could not draw.
+    failed_draws: u32,
+    /// The picture mpv draws into: `u32` so that it starts on the 4-byte
+    /// boundary the `rgb0` format needs.
+    buf: Vec<u32>,
     last: (u32, u32),
 }
 
@@ -546,7 +553,7 @@ impl Player {
                 ("video-rotate", "no".into()),
                 ("hwdec", hwdec_start(gpu).into()),
                 // A fallback picked for one file is undone before the next one loads.
-                ("reset-on-next-file", "hwdec".into()),
+                ("reset-on-next-file", "hwdec,speed,ab-loop-a,ab-loop-b".into()),
                 ("idle", "yes".into()),
                 ("keep-open", "no".into()),
                 ("osc", "no".into()),
@@ -589,7 +596,7 @@ impl Player {
                 };
                 ffi::mpv_observe_property(h, i as u64 + 1, n.as_ptr(), f);
             }
-            Ok(Player { h, rc: ctx, gpu, retried: false, file_open: false, owed: false, buf: Vec::new(), last: (0, 0) })
+            Ok(Player { h, rc: ctx, gpu, retried: false, file_open: false, owed: false, failed_draws: 0, buf: Vec::new(), last: (0, 0) })
         }
     }
 
@@ -671,9 +678,9 @@ impl Player {
         true
     }
 
-    /// Draw the newest frame when libmpv has one, or the old one again when
-    /// the box changed size.
-    fn draw(&mut self, out: &Shared) {
+    /// Draws the newest frame when libmpv has one, or the old one again when
+    /// the box changed size. `false` once drawing keeps failing.
+    fn draw(&mut self, out: &Shared) -> bool {
         // SAFETY: render context alive.
         let flags = unsafe { ffi::mpv_render_context_update(self.rc) };
         let fresh = flags & ffi::mpv_render_update_flag_MPV_RENDER_UPDATE_FRAME as u64 != 0;
@@ -686,6 +693,7 @@ impl Player {
             Draw::Skip => self.skip(),
             Draw::Picture => self.picture(size, out),
         }
+        self.failed_draws < MAX_FAILED_DRAWS
     }
 
     fn skip(&mut self) {
@@ -705,7 +713,7 @@ impl Player {
         if w == 0 || h == 0 {
             return;
         }
-        self.buf.resize(w as usize * h as usize * 4, 0);
+        self.buf.resize(w as usize * h as usize, 0);
         let mut dims = [w as c_int, h as c_int];
         let mut stride: usize = w as usize * 4;
         let format = b"rgb0\0";
@@ -716,15 +724,21 @@ impl Player {
             ffi::mpv_render_param { type_: ffi::mpv_render_param_type_MPV_RENDER_PARAM_SW_POINTER, data: self.buf.as_mut_ptr() as *mut c_void },
             ffi::mpv_render_param { type_: ffi::mpv_render_param_type_MPV_RENDER_PARAM_INVALID, data: std::ptr::null_mut() },
         ];
-        // SAFETY: the buffer holds w*h*4 bytes and stays put for the call.
+        // SAFETY: the buffer holds w*h*4 aligned bytes and stays put for the call.
         let rc = unsafe { ffi::mpv_render_context_render(self.rc, params.as_mut_ptr()) };
         if rc < 0 {
+            // still due, so the next message or timeout tries again, paused or not
+            self.owed = true;
+            self.failed_draws += 1;
             return;
         }
-        make_opaque(&mut self.buf);
+        self.failed_draws = 0;
+        // SAFETY: the same memory as bytes, four to each element, all initialised.
+        let bytes = unsafe { std::slice::from_raw_parts_mut(self.buf.as_mut_ptr().cast::<u8>(), self.buf.len() * 4) };
+        make_opaque(bytes);
         self.last = size;
         self.owed = false;
-        let handle = cosmic::widget::image::Handle::from_rgba(w, h, self.buf.clone());
+        let handle = cosmic::widget::image::Handle::from_rgba(w, h, bytes.to_vec());
         let _ = out.out.send(Out::Frame(handle, Ticket::take(&out.pending)));
     }
 }
@@ -783,7 +797,10 @@ fn run(rx: std_mpsc::Receiver<Msg>, wake: *mut c_void, gpu: bool, engine: Engine
             Err(std_mpsc::RecvTimeoutError::Timeout) => {}
         }
         // A new frame, or the same one again when the box changed size.
-        player.draw(&out);
+        if !player.draw(&out) {
+            let _ = out.out.send(Out::Unavailable("The video picture could not be drawn.".into()));
+            break;
+        }
     }
 }
 
@@ -1006,9 +1023,10 @@ mod tests {
         assert_eq!(file_turn(0, 180), 180);
         assert!(matches!(map_property("ab-loop-a", &json!("12.5"))[..], [Event::LoopPoint(false, true)]));
         assert!(matches!(map_property("ab-loop-b", &json!("no"))[..], [Event::LoopPoint(true, false)]));
-        assert_ne!(loop_label(false, false), loop_label(true, false));
-        assert_eq!(loop_label(true, true), loop_label(true, true));
-        assert_ne!(loop_label(true, true), loop_label(false, false));
+        // one label for each of the three presses
+        assert_eq!(loop_label(false, false), "Repeat a part: set the start");
+        assert_eq!(loop_label(true, false), "Repeat a part: set the end");
+        assert_eq!(loop_label(true, true), "Repeat a part: stop");
         assert_eq!(speed_label(1.0), "1x");
         assert_eq!(speed_label(0.75), "0.75x");
         assert_eq!(speed_label(1.5), "1.5x");
