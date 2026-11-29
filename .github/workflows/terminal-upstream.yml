@@ -43,5 +43,12 @@ jobs:
           TAG: ${{ steps.rel.outputs.tag }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
-          gh issue create --title "Terminal: patches no longer apply to Alacritty $TAG" \
+          title="Terminal: patches no longer apply to Alacritty $TAG"
+          # One open issue per release, not one per weekly run.
+          open=$(gh api --paginate "repos/$GITHUB_REPOSITORY/issues?state=open&per_page=100" --jq '.[].title')
+          if grep -Fxq -- "$title" <<<"$open"; then
+            echo "An issue is already open for $TAG."
+            exit 0
+          fi
+          gh issue create --title "$title" \
             --body "The weekly check could not apply packaging/lapin-ux-terminal to $TAG. Rebase the patches on that release and update the pin in packaging/arch-terminal/PKGBUILD. Run: $RUN_URL"

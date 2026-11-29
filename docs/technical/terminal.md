@@ -3,7 +3,9 @@
 Lapin Terminal is a fork of [Alacritty](https://github.com/alacritty/alacritty) (v0.17.0, pinned
 commit `94e7c88`), shown to people as **Terminal**. It is the real application, not just its
 engine crate, carried as a patch set in `packaging/lapin-ux-terminal/` and built by
-`packaging/arch-terminal/PKGBUILD` (optional: `cd packaging/arch-terminal && makepkg -si`).
+`packaging/arch-terminal/PKGBUILD` (optional: `cd packaging/arch-terminal && makepkg -sfi`; the
+`-f` matters after a `git pull`, because the version number stays the same and `makepkg` would
+otherwise reinstall the old build).
 
 ## Names
 Own names everywhere, so nothing collides with a user's own `alacritty` package:

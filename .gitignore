@@ -3,3 +3,6 @@ __pycache__/
 *.pkg.tar.zst
 packaging/arch/src/
 packaging/arch/pkg/
+packaging/arch-terminal/src/
+packaging/arch-terminal/pkg/
+packaging/arch-terminal/alacritty/

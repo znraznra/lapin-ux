@@ -1,4 +1,4 @@
-From d2874193b925157f5207cf82806dfa90c9bd1cb7 Mon Sep 17 00:00:00 2001
+From 108b0e6e3044a398aafffcc9cf07053cff484af0 Mon Sep 17 00:00:00 2001
 From: Znra <noreply@users.noreply.github.com>
 Date: Mon, 23 Nov 2026 14:15:17 +0800
 Subject: [PATCH] Lapin Terminal: own names, config folder, socket, log and
@@ -14,7 +14,9 @@ Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
  alacritty/src/main.rs             |  3 ++-
  alacritty/src/polling/ipc.rs      |  6 ++---
  alacritty_terminal/src/tty/mod.rs |  4 +++-
- 8 files changed, 49 insertions(+), 42 deletions(-)
+ extra/completions/_alacritty      |  2 +-
+ extra/completions/alacritty.fish  |  2 +-
+ 10 files changed, 51 insertions(+), 44 deletions(-)
  create mode 100644 alacritty/src/lapin.rs
 
 diff --git a/alacritty/src/cli.rs b/alacritty/src/cli.rs
@@ -237,6 +239,32 @@ index 91eb2a0c..a500634c 100644
  /// Check if a terminfo entry exists on the system.
  fn terminfo_exists(terminfo: &str) -> bool {
      // Get first terminfo character for the parent directory.
+diff --git a/extra/completions/_alacritty b/extra/completions/_alacritty
+index 971d93ce..77635b60 100644
+--- a/extra/completions/_alacritty
++++ b/extra/completions/_alacritty
+@@ -16,7 +16,7 @@ _alacritty() {
+     local context curcontext="$curcontext" state line
+     _arguments "${_arguments_options[@]}" : \
+ '--embed=[X11 window ID to embed Alacritty within (decimal or hexadecimal with "0x" prefix)]:EMBED:_default' \
+-'--config-file=[Specify alternative configuration file \[default\: \$XDG_CONFIG_HOME/alacritty/alacritty.toml\]]:CONFIG_FILE:_files' \
++'--config-file=[Specify alternative configuration file \[default\: \$XDG_CONFIG_HOME/dev.lapinux.Terminal/terminal.toml\]]:CONFIG_FILE:_files' \
+ '--socket=[Path for IPC socket creation]:SOCKET:_files' \
+ '--working-directory=[Start the shell in the specified working directory]:WORKING_DIRECTORY:_files' \
+ '*-e+[Command and args to execute (must be last argument)]:COMMAND:_default' \
+diff --git a/extra/completions/alacritty.fish b/extra/completions/alacritty.fish
+index 5f58ce4c..0b0afce8 100644
+--- a/extra/completions/alacritty.fish
++++ b/extra/completions/alacritty.fish
+@@ -25,7 +25,7 @@ function __fish_alacritty_using_subcommand
+ end
+ 
+ complete -c alacritty -n "__fish_alacritty_needs_command" -l embed -d 'X11 window ID to embed Alacritty within (decimal or hexadecimal with "0x" prefix)' -r
+-complete -c alacritty -n "__fish_alacritty_needs_command" -l config-file -d 'Specify alternative configuration file [default: $XDG_CONFIG_HOME/alacritty/alacritty.toml]' -r -F
++complete -c alacritty -n "__fish_alacritty_needs_command" -l config-file -d 'Specify alternative configuration file [default: $XDG_CONFIG_HOME/dev.lapinux.Terminal/terminal.toml]' -r -F
+ complete -c alacritty -n "__fish_alacritty_needs_command" -l socket -d 'Path for IPC socket creation' -r -F
+ complete -c alacritty -n "__fish_alacritty_needs_command" -l working-directory -d 'Start the shell in the specified working directory' -r -F
+ complete -c alacritty -n "__fish_alacritty_needs_command" -s e -l command -d 'Command and args to execute (must be last argument)' -r
 -- 
 2.56.1
 
