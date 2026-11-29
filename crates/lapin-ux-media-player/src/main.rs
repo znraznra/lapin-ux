@@ -603,9 +603,10 @@ impl App {
                 other.stop();
             }
             self.video_on = use_video;
-            self.frame = None;
             self.clear_media();
         }
+        // the last picture is not this item's, even when the engine stays the same
+        self.frame = None;
         self.playback += 1;
         self.index = at;
         self.playing = Some(item.clone());
@@ -850,6 +851,7 @@ impl App {
                 self.engine = None;
                 self.problem = Some(why);
                 self.resume();
+                self.start_queue();
             }
         }
     }
@@ -863,11 +865,11 @@ impl App {
         if self.video_on { self.video.clone() } else { self.engine.clone() }
     }
 
-    /// Plays what was given on the command line, once the music engine is up and
-    /// the video engine has either started or given up, so a video file named
-    /// at launch lands in the right one.
+    /// Plays what was given on the command line, once each engine has either
+    /// started or given up, so a video file named at launch lands in the right
+    /// one, and still plays when only the other engine could not start.
     fn start_queue(&mut self) {
-        if self.begun || self.engine.is_none() || (self.video.is_none() && !self.video_failed) {
+        if self.begun || self.music_pending() || (self.video.is_none() && !self.video_failed) {
             return;
         }
         self.begun = true;
@@ -913,7 +915,8 @@ impl App {
                 }
             }
             video::Out::Frame(h, _ticket) => {
-                if self.video_on {
+                // until the new file starts, a picture on its way belongs to the one before
+                if self.video_on && !self.awaiting_start {
                     self.frame = Some(h);
                 }
             }
@@ -974,7 +977,7 @@ impl App {
             Action::PlayPause => {
                 // Same as the button in the bar: with a queue and nothing
                 // playing it starts the first item, otherwise it pauses or resumes.
-                if self.index.is_none() && !self.queue.is_empty() {
+                if self.playing.is_none() && !self.queue.is_empty() {
                     self.fail_streak = 0;
                     self.play_index(0);
                 } else {
@@ -1374,7 +1377,7 @@ impl App {
 
     fn transport(&self) -> Element<'_, Message> {
         let icon_btn = |name: &'static str, label: &'static str, msg: Message| button::icon(icon::from_name(name)).name(label).on_press(msg);
-        let play_icon = if self.now.paused || self.index.is_none() { "media-playback-start-symbolic" } else { "media-playback-pause-symbolic" };
+        let play_icon = if self.now.paused || self.playing.is_none() { "media-playback-start-symbolic" } else { "media-playback-pause-symbolic" };
         let left = row::with_capacity(5)
             .spacing(4)
             .align_y(Alignment::Center)
@@ -1392,7 +1395,7 @@ impl App {
                 Message::Repeat,
             ).selected(self.repeat != Repeat::Off));
 
-        let title = if self.index.is_some() || self.station.is_some() { self.now.title.as_str() } else { "Nothing playing" };
+        let title = if self.playing.is_some() || self.station.is_some() { self.now.title.as_str() } else { "Nothing playing" };
         let sub = if !self.now.stream_title.is_empty() {
             self.now.stream_title.clone()
         } else {
@@ -1427,7 +1430,7 @@ impl App {
             card = card.push(icon_btn(if fav { "starred-symbolic" } else { "non-starred-symbolic" }, if fav { "Remove from favourites" } else { "Add to favourites" }, Message::StationFavourite(i)));
         }
         if self.station.is_none() {
-            if let Some(item) = self.index.and_then(|i| self.queue.get(i)) {
+            if let Some(item) = &self.playing {
                 let fav = self.favourites.contains(&item.target);
                 card = card.push(icon_btn(if fav { "starred-symbolic" } else { "non-starred-symbolic" }, if fav { "Remove from favourites" } else { "Add to favourites" }, Message::ToggleFavourite(item.target.clone())));
             }
@@ -1836,7 +1839,7 @@ impl App {
 impl App {
     /// What the desktop's media controls should show.
     fn mpris_state(&self) -> mpris::State {
-        let has_media = self.active().is_some() && self.index.is_some();
+        let has_media = self.active().is_some() && self.playing.is_some();
         mpris::State {
             has_media,
             playing: has_media && !self.now.paused,
@@ -1855,7 +1858,7 @@ impl App {
             Cmd::PlayPause => return self.update_cmd(Message::PlayPause),
             Cmd::Play | Cmd::Pause => {
                 let want_paused = c == Cmd::Pause;
-                if self.index.is_none() {
+                if self.playing.is_none() {
                     if !want_paused {
                         return self.update_cmd(Message::PlayPause);
                     }
@@ -2480,6 +2483,71 @@ mod tests {
         assert_eq!(app.playing.as_ref().map(|i| i.target.as_str()), Some("/videos/clip.mkv"));
         assert_eq!(app.index, None);
         assert!(app.queue.is_empty());
+    }
+
+    fn app(start: Vec<String>) -> App {
+        <App as cosmic::Application>::init(Core::default(), start).0
+    }
+
+    #[test]
+    fn a_new_video_does_not_show_the_last_picture() {
+        let mut app = app(Vec::new());
+        let (video, _commands) = engine::Engine::channel();
+        app.video = Some(video);
+        let pending = std::sync::Arc::default();
+        let frame = || video::Out::Frame(cosmic::widget::image::Handle::from_rgba(1, 1, vec![0; 4]), video::Ticket::take(&pending));
+        let item = |n: &str| Item::new(n.into(), String::new(), format!("/videos/{n}.mkv"), Kind::Video);
+        app.start_item(None, item("a"), false);
+        app.engine_event(engine::Event::Started);
+        app.video_out(frame());
+        assert!(app.frame.is_some());
+        app.start_item(None, item("b"), false);
+        assert!(app.video_on && app.frame.is_none());
+        // one still on its way from the first video
+        app.video_out(frame());
+        assert!(app.frame.is_none());
+        app.engine_event(engine::Event::Started);
+        app.video_out(frame());
+        assert!(app.frame.is_some());
+    }
+
+    #[test]
+    fn a_launch_video_plays_when_the_music_engine_failed() {
+        for failure_first in [true, false] {
+            // an address, so the test never writes the play counts to disk
+            let mut app = app(vec!["https://example.org/clip.mkv".into()]);
+            let (video, _commands) = engine::Engine::channel();
+            let ready = video::Out::Event(engine::Event::Ready(video));
+            if failure_first {
+                app.engine_event(engine::Event::Failed("no mpv".into()));
+                app.video_out(ready);
+            } else {
+                app.video_out(ready);
+                app.engine_event(engine::Event::Failed("no mpv".into()));
+            }
+            assert!(app.video_on);
+            assert_eq!(app.playing.as_ref().map(|i| i.target.as_str()), Some("https://example.org/clip.mkv"));
+        }
+    }
+
+    #[test]
+    fn media_keys_still_reach_a_video_after_the_queue_was_cleared() {
+        let mut app = app(Vec::new());
+        let (video, mut commands) = engine::Engine::channel();
+        app.video = Some(video);
+        let item = Item::new("clip".into(), String::new(), "/videos/clip.mkv".into(), Kind::Video);
+        app.queue = vec![item.clone()];
+        app.start_item(Some(0), item, false);
+        let _ = app.do_action(Action::ClearQueue);
+        assert!(app.mpris_state().has_media);
+        // something added afterwards does not take over from what is on
+        app.queue.push(Item::new("next".into(), String::new(), "/videos/next.mkv".into(), Kind::Video));
+        while commands.try_recv().is_ok() {}
+        let _ = app.mpris_cmd(mpris::Cmd::Pause);
+        let sent: Vec<_> = std::iter::from_fn(|| commands.try_recv().ok()).collect();
+        assert_eq!(sent.len(), 1);
+        assert_eq!(sent[0].0[0], json!("cycle"));
+        assert_eq!(app.playing.as_ref().map(|i| i.target.as_str()), Some("/videos/clip.mkv"));
     }
 
     #[test]

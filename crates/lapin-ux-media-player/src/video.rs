@@ -450,7 +450,7 @@ const MAX_FAILED_DRAWS: u32 = 30;
 pub struct Ticket(Arc<AtomicUsize>);
 
 impl Ticket {
-    fn take(pending: &Arc<AtomicUsize>) -> Arc<Ticket> {
+    pub(crate) fn take(pending: &Arc<AtomicUsize>) -> Arc<Ticket> {
         pending.fetch_add(1, Ordering::Relaxed);
         Arc::new(Ticket(pending.clone()))
     }
