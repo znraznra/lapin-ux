@@ -28,6 +28,8 @@ makedepends=(
     'just' 'pam' 'dav1d'
     # lapin-ux-portal build
     'pipewire'
+    # Lapin Media Player build (links libmpv)
+    'mpv'
 )
 # Everything below is pinned to COSMIC's stable release epoch-1.11.0.
 # The COSMIC version Lapin's replacements stand in for: versioned provides,

@@ -29,7 +29,6 @@ The days Lapin UX was actually worked on, taken from the commit history of `main
 | Sun 22 Nov | Explorer: Home and This PC are per tab, right-click menus on Home and This PC, a tidier Recent list, and a details pane that follows the page (#168, #169, #170, #175). | Retest |
 | Mon 23 Nov | Explorer: Up and the address bar now work on network shares and mapped drives (#210, #211). | Retest |
 | Sun 22 Nov | Safely Remove Hardware tray icon with eject and a busy-drive message (#102). | Retest |
-| Sun 22 Nov | Media Player plays video inside its own window through libmpv, with an auto-hiding control bar, full screen and a graphics card switch (#222). | Retest |
 | Sun 22 Nov | Signing in on a nearly full disk (#174): a log line that could not be written ended the session script, and the crash reporter aborted the program. The session log is now optional, and a full disk no longer stops the session, the shell or the other programs. | Retest |
 | Mon 23 Nov | Choose a Start layout (#198): Current, Classic, Classic with two columns, or a Programs list, in Settings and in the welcome app. | Retest |
 | Sun 22 Nov | The taskbar can sit on the left or right edge as well as the bottom and top (#41): a narrow icon-only bar, Start, panels, pop-ups, auto-hide and the work area all follow the edge. Chosen in Settings or from the taskbar menu. | Retest |
@@ -53,6 +52,8 @@ The days Lapin UX was actually worked on, taken from the commit history of `main
 | Mon 23 Nov | Lapin Media Player (#222), first stage: music library (Listen Now, Artists, Albums, Songs, Made for You), radio with your own stations, a video list, a transport bar and queue, on an mpv engine run as its own program. Follows the light or dark system theme. | Retest |
 | Mon 23 Nov | Media Player (#222), second stage: media keys and the desktop's media controls (MPRIS), no sleep or lock while playing, favourite songs, a choice of sound output, a mini player, and Media Player as the default for music and video in a Lapin session only. | Retest |
 | Mon 23 Nov | Media Player (#222), third stage: system file dialogs, titles and album pictures read from the files, a Settings page (library folders, tags, pictures, sound output, play history), and the video playlist beside the Videos list. The picture still plays in mpv's own window. | Retest |
+| Mon 23 Nov | Media Player (#222), fourth stage: video plays inside the window through libmpv, with an auto-hiding control bar, full screen, a graphics card switch, audio, subtitle, chapter and video track menus, subtitle files, delays and look, playback speed, A-B repeat and frame by frame. | Retest |
+| Mon 30 Nov | Media Player (#222): picture controls for video (shape, rotation including the turn a file asks for, brightness, contrast, saturation, gamma, hue, smooth interlaced video and scaling), and fixes from review. | Retest |
 
 ## Phase dates
 
