@@ -27,20 +27,22 @@ contains `LapinUX`, or `LAPIN_UX_TERMINAL=1` forces it. The first patch only ren
 the app behaves like stock Alacritty under its own names; later Lapin looks go behind that gate.
 
 ## Default terminal
-`start-lapin-ux` sets `x-scheme-handler/terminal=dev.lapinux.Terminal.desktop` in the Lapin
-session, only when the package is installed and no default is set (the user's own choice wins).
-Explorer's "Open in Terminal" asks for that handler, so it opens Lapin Terminal there. The entry
-lives in `mimeapps.list`. Handing it back needs `mimeapps.list` to be a swapped item (#223,
-PR #226): until that is merged, `start-lapin-ux` does not write the default at all. Once it is,
-`lapin-ux-desktop-settings` swaps the file per session, so other desktops never see it. COSMIC's own session is unchanged and keeps COSMIC Terminal.
+Installing Terminal changes no default app. To make it the default, pick it in Settings > Apps >
+Default apps > Terminal, which lists it because its desktop entry is a `TerminalEmulator`. That
+is an ordinary choice of yours, so other desktops that read the same default see it too.
+
+- Explorer's "Open in Terminal" uses that choice. With none set, it opens COSMIC Terminal when
+  that is installed.
+- Lapin's own Terminal entries (the Super+X menu and the desktop's "Open in Terminal") do not
+  read the default. They open COSMIC Terminal when that is installed.
 
 ## Coexistence
 - `lapin-ux-cosmic-term` (COSMIC Terminal with familiar title bars) stays installable: Lapin
   Terminal does not replace a COSMIC package, so it is in `LAPIN_PKGS` (removed on uninstall)
   but not in `STOCK`.
-- Uninstall: `pacman -R lapin-ux-terminal` or `./uninstall.sh`. The package itself writes only
-  `~/.config/dev.lapinux.Terminal`; the default-terminal entry in `mimeapps.list` is written by
-  `start-lapin-ux` and is handed back by the settings swap once #223 / PR #226 is merged.
+- Uninstall: `pacman -R lapin-ux-terminal` or `./uninstall.sh`. Your Terminal settings in
+  `~/.config/dev.lapinux.Terminal` are kept. If you had picked Terminal as your default, pick
+  another one in Settings afterwards.
 
 ## Rebuilding and upstream
 ```sh

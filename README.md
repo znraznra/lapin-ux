@@ -67,7 +67,7 @@ Log out, pick **Lapin UX** on the sign-in screen, and sign in. The first build t
 
 Full list in the [technical reference](docs/TECHNICAL.md).
 
-**Terminal.** An optional Terminal app (`packaging/arch-terminal`, a fork of [Alacritty](https://github.com/alacritty/alacritty) under its own name and settings) becomes the default terminal in a Lapin UX session only. See [Terminal](docs/technical/terminal.md).
+**Terminal.** An optional Terminal app (`packaging/arch-terminal`, a fork of [Alacritty](https://github.com/alacritty/alacritty) under its own name and settings) can be installed next to your other terminals. It changes no default app; pick it in Settings if you want it as your default. See [Terminal](docs/technical/terminal.md).
 
 ## Progress
 
