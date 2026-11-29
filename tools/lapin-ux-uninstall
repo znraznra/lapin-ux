@@ -92,6 +92,7 @@ declare -A STOCK=([lapin-ux-greeter]=cosmic-greeter [lapin-ux-osk]=cosmic-osk
                   [lapin-ux-cosmic-store]=cosmic-store)
 
 DRY=0 YES=0 MODE=full
+KEEP_STATE=0   # a failed hand-back is on no list: its saved copy has to stay
 if [ "$(basename "$0")" = lapin-ux-desktop-settings ]; then
     case "${1:-}" in
     enter) MODE=enter ;;
@@ -287,14 +288,48 @@ lapin_sets() {   # kind name
 # its target so the link itself stays (#223).
 # A link that can't be resolved (a missing parent folder) is a failure, never
 # the link's own path: nothing may be saved or applied through it.
+# SWAPPED_FILE, when a caller sets it, is the file the swap changed: a link that
+# has since been pointed elsewhere doesn't move the hand-back with it.
 live_file() {   # kind name
     local f r
+    if [ "$1" = mimeapps ] && [ -n "${SWAPPED_FILE:-}" ]; then echo "$SWAPPED_FILE"; return; fi
     f=$(item_path "$1" "$2")
     if [ "$1" = mimeapps ] && [ -L "$f" ]; then
         r=$(readlink -f -- "$f" 2>/dev/null) && [ -n "$r" ] || return 1
         f=$r
     fi
     echo "$f"
+}
+# Note which file a linked mimeapps.list led to when the swap saved it (out is
+# the saved copy of the other desktops' value).
+note_target() {   # kind name out
+    local p t
+    [ "$1" = mimeapps ] || return 0
+    [ "$DRY" = 1 ] && return 0
+    rm -f "$3.target" || return 1
+    p=$(item_path "$1" "$2")
+    [ -L "$p" ] || return 0
+    t=$(readlink -f -- "$p" 2>/dev/null) && [ -n "$t" ] || return 1
+    printf '%s\n' "$t" 2>/dev/null > "$3.target"
+}
+# The noted file, when the link now leads somewhere else. Nothing otherwise.
+moved_link() {   # kind name out
+    local p rec
+    [ "$1" = mimeapps ] && [ -f "$3.target" ] && IFS= read -r rec < "$3.target" || return 0
+    p=$(item_path "$1" "$2")
+    if [ -L "$p" ] && [ "$(readlink -f -- "$p" 2>/dev/null)" != "$rec" ]; then echo "$rec"; fi
+    return 0
+}
+# The link was replaced by a plain file, or removed: the noted file gets its
+# value back if it still holds Lapin UX's copy. Call before that copy is renewed.
+unlinked() {   # kind name out
+    local rec in SWAPPED_FILE=""
+    [ "$1" = mimeapps ] && [ -f "$3.target" ] && IFS= read -r rec < "$3.target" || return 0
+    [ ! -L "$(item_path "$1" "$2")" ] || return 0
+    in=$(store_path "$INSIDE" "$1" "$2")
+    [ -f "$rec" ] && [ -f "$in" ] && cmp -s "$in" "$rec" || return 0
+    SWAPPED_FILE=$rec
+    item_apply "$1" "$2" "$3"
 }
 # Remove a file, or a folder as a whole: the folder is moved aside first, so a
 # failure never leaves it half deleted.
@@ -604,7 +639,7 @@ skip_item() {   # kind name
     local out
     [ "$DRY" = 1 ] && return 0
     out=$(store_path "$OUTSIDE" "$1" "$2")
-    rm -rf "$out" "$out.absent" "$out.lapin-old" 2>/dev/null
+    rm -rf "$out" "$out.absent" "$out.lapin-old" "$out.target" 2>/dev/null
     if ! { mkdir -p "$STATE" && echo "$1 $2" >> "$SKIPPED"; } 2>/dev/null && saved "$out"; then
         return 1
     fi
@@ -613,9 +648,11 @@ skip_item() {   # kind name
 # The hand-back list, in $UNRESOLVED: one "<how> <kind> <name>" line for each
 # setting still to be handed back to the other desktops. T: Lapin UX's choice
 # isn't stored yet (store it, then hand back). R: it is stored (or there is
-# nothing of Lapin's to store), only hand back. A line goes only once its
-# setting is done, so nothing is handed back or stored twice.
-ledger_has() { grep -qxF -e "T $1 $2" -e "R $1 $2" "$UNRESOLVED" 2>/dev/null; }
+# nothing of Lapin's to store), only hand back. C: like R, and nothing was live
+# when it was listed (cleared by the swap or since), so a later try may fill an
+# unset value. A line goes only once its setting is done, so nothing is handed
+# back or stored twice.
+ledger_has() { grep -qxF -e "T $1 $2" -e "R $1 $2" -e "C $1 $2" "$UNRESOLVED" 2>/dev/null; }
 # Set one setting's line (how "" = done), keeping every other line. Fails,
 # changing nothing, when it can't be written.
 ledger_set() {   # how kind name
@@ -624,7 +661,7 @@ ledger_set() {   # how kind name
     if [ -e "$UNRESOLVED" ]; then
         [ -f "$UNRESOLVED" ] && [ -r "$UNRESOLVED" ] || return 1
         while IFS= read -r line; do
-            case "$line" in "T $2 $3"|"R $2 $3"|"") ;; *) lines+=("$line") ;; esac
+            case "$line" in "T $2 $3"|"R $2 $3"|"C $2 $3"|"") ;; *) lines+=("$line") ;; esac
         done < "$UNRESOLVED"
     fi
     [ -z "$1" ] || lines+=("$1 $2 $3")
@@ -640,31 +677,73 @@ keep_lapins() {   # kind name
     lapin_sets "$1" "$2" && ! has_value "$(item_path "$1" "$2")" && return 0
     item_save "$1" "$2" "$(store_path "$INSIDE" "$1" "$2")"
 }
+# Nothing there: unset, or a file that's missing or empty (#46).
+live_empty() {   # kind name
+    local f
+    if [ "$1" = dconf ]; then is_default "$1" "$2"; return; fi
+    f=$(live_file "$1" "$2") || return 1
+    [ ! -d "$f" ] || ls -A "$f" >/dev/null 2>&1 || return 1   # can't be read
+    ! has_value "$f"
+}
+# Store Lapin UX's choice and mark the item as only needing its hand-back.
+store_choice() {   # kind name out
+    local how=R
+    unlinked "$@" && keep_lapins "$1" "$2" || return 1
+    live_empty "$1" "$2" && how=C
+    ledger_set "$how" "$1" "$2"
+}
+# Store every listed choice that isn't stored yet, while the session is still
+# marked as running: if the hand-back stops after that, a change made from then
+# on is never saved as Lapin UX's (#223). One that can't be stored stays T.
+store_listed() {
+    local how kind name out line SWAPPED_FILE lines=()
+    [ "$DRY" != 1 ] && [ -f "$UNRESOLVED" ] || return 0
+    mapfile -t lines < "$UNRESOLVED" || return 0
+    for line in "${lines[@]}"; do
+        read -r how kind name <<< "$line"
+        [ "$how" = T ] && [ -n "$name" ] || continue
+        out=$(store_path "$OUTSIDE" "$kind" "$name")
+        saved "$out" || continue
+        [ "$kind" != dconf ] || dconf_ok || continue
+        SWAPPED_FILE=$(moved_link "$kind" "$name" "$out")
+        [ -z "$SWAPPED_FILE" ] || [ -f "$SWAPPED_FILE" ] || continue
+        store_choice "$kind" "$name" "$out" || :
+    done
+}
 # Hand one setting back to the other desktops, as far as its line says. Fails
 # when it has to stay on the list.
 hand_back() {   # how kind name
-    local how=$1 kind=$2 name=$3 out in
+    local how=$1 kind=$2 name=$3 out in SWAPPED_FILE
     out=$(store_path "$OUTSIDE" "$kind" "$name")
     if ! saved "$out"; then ledger_set "" "$kind" "$name"; return; fi
     # Without dconf nothing can be read or written: for next time.
     [ "$kind" = dconf ] && ! dconf_ok && return 1
-    if [ "$how" = R ]; then
+    # A link that leads elsewhere by now: the file it led to at sign-in is the
+    # one that was swapped, and the new one is left alone.
+    SWAPPED_FILE=$(moved_link "$kind" "$name" "$out")
+    if [ -n "$SWAPPED_FILE" ] && [ ! -f "$SWAPPED_FILE" ]; then
+        say "  $(describe "$kind" "$name"): the file it was kept in is gone, left as it is"
+        keep_copy "$kind" "$name" && ledger_set "" "$kind" "$name"
+        return
+    fi
+    if [ "$how" = T ]; then
+        # Lapin's choice has to be stored before it is replaced.
+        if ! store_choice "$kind" "$name" "$out"; then
+            say "  $(describe "$kind" "$name"): could not keep Lapin UX's choice, left as it is"
+            return 1
+        fi
+    else
+        unlinked "$kind" "$name" "$out" || return 1
         same_as "$kind" "$name" "$out" && { ledger_set "" "$kind" "$name"; return; }
-        # This is a later try: only a value that is still Lapin's (or unset)
-        # may be replaced.
+        # This is a later try: only a value that is still Lapin's, or one that
+        # was already empty when listed, may be replaced.
         in=$(store_path "$INSIDE" "$kind" "$name")
-        if ! is_default "$kind" "$name" && ! { saved "$in" && same_as "$kind" "$name" "$in"; }; then
+        if ! { [ "$how" = C ] && live_empty "$kind" "$name"; } && ! half_swapped "$kind" "$name" &&
+            ! { saved "$in" && same_as "$kind" "$name" "$in"; }; then
             say "  $(describe "$kind" "$name"): changed since, left as it is"
             keep_copy "$kind" "$name" && ledger_set "" "$kind" "$name"
             return
         fi
-    else
-        # Lapin's choice has to be stored before it is replaced.
-        if ! keep_lapins "$kind" "$name"; then
-            say "  $(describe "$kind" "$name"): could not keep Lapin UX's choice, left as it is"
-            return 1
-        fi
-        ledger_set R "$kind" "$name" || return 1
     fi
     say "  $(describe "$kind" "$name"): back to the other desktops' own"
     item_apply "$kind" "$name" "$out" || return 1
@@ -705,7 +784,7 @@ half_swapped() {   # kind name
 # not save anything over the other desktops' copies).
 recover_entry() {
     [ -f "$PENDING" ] || [ -f "$UNRESOLVED" ] || return 1
-    local act kind name out in line swapped rc=0 lines=() new=()
+    local act kind name out in line how rc=0 lines=() new=()
     if [ -f "$PENDING" ]; then
         mapfile -t lines < "$PENDING" || return 2
         for line in "${lines[@]}"; do
@@ -716,14 +795,18 @@ recover_entry() {
             out=$(store_path "$OUTSIDE" "$kind" "$name")
             in=$(store_path "$INSIDE" "$kind" "$name")
             saved "$out" || continue
-            same_as "$kind" "$name" "$out" && continue
-            swapped=0
-            if [ "$kind" = dconf ] && ! dconf_ok; then swapped=1   # can't tell yet: hand_back looks again
-            elif half_swapped "$kind" "$name"; then swapped=1
-            elif [ "$act" = D ]; then is_default "$kind" "$name" && swapped=1
-            else saved "$in" && same_as "$kind" "$name" "$in" && swapped=1; fi
-            if [ "$swapped" = 1 ]; then
-                if ledger_set R "$kind" "$name"; then new+=("R $kind $name"); else rc=2; fi
+            # A link replaced since the swap: its old target gets its value back.
+            unlinked "$kind" "$name" "$out" || keep_copy "$kind" "$name" || rc=2
+            how=""
+            if [ -n "$(moved_link "$kind" "$name" "$out")" ]; then how=R   # hand_back looks at the old target
+            elif same_as "$kind" "$name" "$out"; then continue
+            elif [ "$kind" = dconf ] && ! dconf_ok; then   # can't tell yet: hand_back looks again
+                if [ "$act" = D ]; then how=C; else how=R; fi
+            elif half_swapped "$kind" "$name"; then how=R
+            elif [ "$act" = D ]; then is_default "$kind" "$name" && how=C
+            else saved "$in" && same_as "$kind" "$name" "$in" && how=R; fi
+            if [ -n "$how" ]; then
+                if ledger_set "$how" "$kind" "$name"; then new+=("$how $kind $name"); else rc=2; fi
             else
                 say "  $(describe "$kind" "$name"): changed since, left as it is"
                 keep_copy "$kind" "$name" || ledger_set R "$kind" "$name" || rc=2
@@ -741,7 +824,7 @@ recover_entry() {
 
 enter_session() {
     [ -f "$ACTIVE" ] && return 0    # Lapin's copy is already in place
-    local kind name out in first=0 todo=()
+    local kind name out in how first=0 todo=()
     recover_entry
     [ $? = 2 ] && return 1   # a failed hand-back is not on record: save nothing
     [ -d "$OUTSIDE" ] || first=1
@@ -781,7 +864,7 @@ enter_session() {
                     say "  $(describe "$kind" "$name"): could not save the other desktops' value"
             fi
         else
-            if ! item_save "$kind" "$name" "$out"; then
+            if ! item_save "$kind" "$name" "$out" || ! note_target "$kind" "$name" "$out"; then
                 # Could not keep the other desktops' value safe: leave it
                 # alone rather than overwrite it with Lapin's.
                 say "  $(describe "$kind" "$name"): could not save it, left as it is"
@@ -843,7 +926,9 @@ enter_session() {
                 # Could not put it back: it goes on the hand-back list, so leave
                 # tries again and nothing saves over their copy meanwhile, and
                 # the live value stays out of Lapin's copy.
-                if ! ledger_set R "$kind" "$name" ||
+                how=R
+                live_empty "$kind" "$name" && how=C
+                if ! ledger_set "$how" "$kind" "$name" ||
                     ! { mkdir -p "$STATE" && echo "$kind $name" >> "$SKIPPED"; } 2>/dev/null; then
                     say "  could not keep track of it; the settings are handed back when you leave"
                     return 1
@@ -865,8 +950,9 @@ leave_session() {
             # No copy of the other desktops' value (not even an empty one for an
             # unset key): it was never swapped, so Lapin's own copy stays.
             ! saved "$out" && continue
-            # Already on the list from an earlier try: it keeps that state.
-            ledger_has "$kind" "$name" || todo+=("T $kind $name")
+            # Swapped in this session, so what is live is Lapin UX's to store,
+            # even if an earlier try left it on the list in another state.
+            todo+=("T $kind $name")
         done < <(items)
         # List everything before changing anything: from then on the list alone
         # says what is left, and no item is handed back (or saved) twice (#223).
@@ -874,6 +960,9 @@ leave_session() {
             read -r _ kind name <<< "$entry"
             ledger_set T "$kind" "$name" || { recorded=0; break; }
         done
+        # Store every choice while the marker still says they are Lapin UX's:
+        # once it is gone, a stop here must not take a later edit for one.
+        [ "$recorded" != 1 ] || store_listed
         if [ "$recorded" != 1 ]; then
             # Not on record: keep the session markers so the next leave tries again.
             say "  could not keep track of what to hand back, so nothing was changed; it is tried again next time"
@@ -902,10 +991,17 @@ leave_session() {
                 # Keep Lapin's pick for Lapin UX even when the other desktops
                 # use the same pointer (nothing to hand back then). Not kept:
                 # it stays where it is.
-                item_save "$kind" "$name" "$(store_path "$INSIDE" "$kind" "$name")" || continue
+                if ! item_save "$kind" "$name" "$(store_path "$INSIDE" "$kind" "$name")"; then
+                    outside_pointer_differs "$kind" "$out" && KEEP_STATE=1
+                    continue
+                fi
                 if outside_pointer_differs "$kind" "$out"; then
                     say "  $(describe "$kind" "$name"): Lapin UX's pointer was left here; back to the other desktops' own"
-                    item_apply "$kind" "$name" "$out" || say "  $(describe "$kind" "$name"): could not change it"
+                    if ! item_apply "$kind" "$name" "$out"; then
+                        # Listed for another try. The saved copy has to stay.
+                        say "  $(describe "$kind" "$name"): could not change it"
+                        ledger_set R "$kind" "$name" || KEEP_STATE=1
+                    fi
                     changed=1
                 fi
             fi
@@ -1047,7 +1143,7 @@ restore_settings() {
     if [ -e "$STATE" ]; then
         # A hand-back that didn't finish leaves the only copy of some values in
         # there: keep it all (#223). It never stops the uninstall.
-        if [ "$failed" = 1 ] || unfinished_swap; then
+        if [ "$failed" = 1 ] || [ "$KEEP_STATE" = 1 ] || unfinished_swap; then
             local keep
             keep="$STATE_HOME/lapin-ux-kept-$(date +%Y%m%dT%H%M%S)"
             while [ -e "$keep" ]; do keep+="-again"; done
