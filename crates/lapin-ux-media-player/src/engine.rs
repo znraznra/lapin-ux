@@ -95,27 +95,27 @@ pub fn config_dir() -> PathBuf {
 /// The IPC socket. mpv does not check who connects, so the folder is the only
 /// protection: `XDG_RUNTIME_DIR` is private to the user; without it, a folder
 /// made just for this process with mode 0700 (never the shared temp folder itself).
-fn socket_path() -> PathBuf {
+fn socket_path() -> Option<PathBuf> {
     if let Some(dir) = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from).filter(|d| d.is_dir()) {
-        return dir.join(format!("lapin-ux-media-player-{}.sock", std::process::id()));
+        return Some(dir.join(format!("lapin-ux-media-player-{}.sock", std::process::id())));
     }
+    // Never delete or use a predictable path in the shared temp folder.
+    private_folder(&std::env::temp_dir()).map(|dir| dir.join("mpv.sock"))
+}
+
+/// A new folder with mode 0700 inside `base`, or nothing. `create` fails if the
+/// name already exists (even as a link someone else planted), so a folder we get
+/// back is new, ours and private.
+fn private_folder(base: &Path) -> Option<PathBuf> {
     use std::os::unix::fs::DirBuilderExt;
-    // `create` fails if the name already exists (even as a link someone else
-    // planted), so a folder we get back is new, ours and private. Never
-    // delete a predictable path in the shared temp folder.
-    let base = std::env::temp_dir();
-    let mut dir = base.clone();
-    for attempt in 0..16u32 {
+    (0..16u32).find_map(|attempt| {
         let nanos = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.subsec_nanos())
             .unwrap_or(attempt);
-        dir = base.join(format!("lapin-ux-media-player-{}-{:08x}", std::process::id(), nanos ^ attempt.wrapping_mul(0x9e37_79b9)));
-        if std::fs::DirBuilder::new().mode(0o700).create(&dir).is_ok() {
-            break;
-        }
-    }
-    dir.join("mpv.sock")
+        let dir = base.join(format!("lapin-ux-media-player-{}-{:08x}", std::process::id(), nanos ^ attempt.wrapping_mul(0x9e37_79b9)));
+        std::fs::DirBuilder::new().mode(0o700).create(&dir).ok().map(|()| dir)
+    })
 }
 
 /// Properties the window follows: (observe id, name).
@@ -223,7 +223,12 @@ pub fn subscription() -> Subscription<Event> {
     Subscription::run_with("lapin-ux-media-player-mpv", |_| {
         stream::channel(64, |mut out: futures::channel::mpsc::Sender<Event>| async move {
             use futures::SinkExt;
-            let socket = socket_path();
+            let Some(socket) = socket_path() else {
+                let why = "The player engine could not make a private folder to work in.".to_string();
+                let _ = out.send(Event::Failed(why)).await;
+                std::future::pending::<()>().await;
+                return;
+            };
             let _ = std::fs::remove_file(&socket);
             let _ = std::fs::create_dir_all(config_dir().join("mpv"));
             let child = tokio::process::Command::new("mpv").args(args(&socket)).kill_on_drop(true).spawn();
@@ -362,5 +367,16 @@ mod tests {
             other => panic!("unexpected {other:?}"),
         }
         assert!(matches!(parse_line(r#"{"event":"property-change","name":"audio-device","data":"auto"}"#).as_slice(), [Event::Device(d)] if d == "auto"));
+    }
+
+    #[test]
+    fn socket_folder_is_new_and_private_or_nothing() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = private_folder(&std::env::temp_dir()).expect("a folder in the temp folder");
+        let mode = std::fs::metadata(&dir).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o700);
+        // Nothing can be made inside a folder that is not there.
+        assert_eq!(private_folder(&dir.join("missing")), None);
+        std::fs::remove_dir(&dir).unwrap();
     }
 }
