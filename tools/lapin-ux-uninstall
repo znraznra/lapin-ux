@@ -863,12 +863,16 @@ leave_session() {
             read -r _ kind name <<< "$entry"
             ledger_set T "$kind" "$name" || { recorded=0; break; }
         done
-        if [ "$recorded" = 1 ]; then
-            run rm -f "$ACTIVE" "$SKIPPED" "$PENDING"
-            drain "${todo[@]}" || say "  could not hand some settings back; they are tried again next time"
-        else
+        if [ "$recorded" != 1 ]; then
             # Not on record: keep the session markers so the next leave tries again.
             say "  could not keep track of what to hand back, so nothing was changed; it is tried again next time"
+        elif ! run rm -f "$ACTIVE"; then
+            # Still marked as in a session: after a hand-back, the next leave would
+            # save the other desktops' values as Lapin UX's (#223).
+            say "  could not mark the Lapin UX session as over, so nothing was changed; it is tried again next time"
+        else
+            run rm -f "$SKIPPED" "$PENDING"
+            drain "${todo[@]}" || say "  could not hand some settings back; they are tried again next time"
         fi
         changed=1
     else

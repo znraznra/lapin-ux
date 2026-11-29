@@ -718,6 +718,13 @@ printf '#!/bin/sh\nfor a; do last=$a; done\n[ "$last" = "%s" ] && exit 1\n[ "$la
 printf '#!/bin/sh\nfor a; do last=$a; done\n%s "$@" || exit 1\n[ "$last" != "%s" ] || mkdir -p "%s"\nexit 0\n' \
   "$REALMV" "$THEME" "$LEDGER.new" > "$HOME/no-record/mv"
 chmod +x "$HOME/no-theme/mv" "$HOME/no-both/mv" "$HOME/no-record/mv"
+REALRM=$(command -v rm)
+mkdir -p "$HOME/no-defaults" "$HOME/no-unmark"
+printf '#!/bin/sh\nfor a; do last=$a; done\n[ "$last" = "%s" ] && exit 1\nexec %s "$@"\n' \
+  "$M" "$REALMV" > "$HOME/no-defaults/mv"
+printf '#!/bin/sh\nfor a; do [ "$a" != "%s" ] || exit 1; done\nexec %s "$@"\n' \
+  "$STATEDIR/lapin-active" "$REALRM" > "$HOME/no-unmark/rm"
+chmod +x "$HOME/no-defaults/mv" "$HOME/no-unmark/rm"
 
 # 1. mimeapps.list links into a folder that isn't there.
 fresh
@@ -815,6 +822,27 @@ K="$HOME/.config/cosmic/com.system76.CosmicTk/v1"
 mkdir -p "$K"; echo '"Adwaita"' > "$K/real_icons"; ln -s real_icons "$K/icon_theme"
 bash "$DS" enter > "$HOME/x10.txt" 2>&1; bash "$DS" leave >> "$HOME/x10.txt" 2>&1
 check "a relative linked setting: left as it is" "[ -L \"$K/icon_theme\" ] && grep -q Adwaita \"$K/icon_theme\""
+
+# 11. The session marker can't be removed at leave.
+entered
+PATH="$HOME/no-unmark:$PATH" bash "$DS" leave > "$HOME/x11.txt" 2>&1
+check "a stuck session marker: nothing is handed back yet" "grep -q cosmic-files \"$M\" && grep -q '(0, 4)' \"$THEME/v1/gaps\" && [ -e \"$STATEDIR/lapin-active\" ]"
+bash "$DS" leave >> "$HOME/x11.txt" 2>&1
+check "the next leave: hands the other desktop's settings back" "grep -q nautilus \"$M\" && grep -q '(0, 8)' \"$THEME/v1/gaps\" && [ ! -e \"$LEDGER\" ]"
+check "the next leave: Lapin UX's choices are not saved over" "grep -q cosmic-files \"$IN\" && grep -q '(0, 4)' \"$TIN/v1/gaps\""
+
+# 12. One setting stays unfinished through an enter, then another fails at leave.
+entered
+PATH="$HOME/no-defaults:$PATH" bash "$DS" leave > "$HOME/x12.txt" 2>&1
+PATH="$HOME/no-defaults:$PATH" bash "$DS" enter >> "$HOME/x12.txt" 2>&1
+check "unfinished through an enter: only the default apps stay listed" "grep -q ' mimeapps default\$' \"$LEDGER\" && ! grep -q ' cosmicdir $TNAME\$' \"$LEDGER\" && grep -q '(0, 4)' \"$THEME/v1/gaps\""
+PATH="$HOME/no-both:$PATH" bash "$DS" leave >> "$HOME/x12.txt" 2>&1
+check "then another failure: both are listed" "grep -q ' cosmicdir $TNAME\$' \"$LEDGER\" && grep -q ' mimeapps default\$' \"$LEDGER\""
+bash "$DS" enter >> "$HOME/x12.txt" 2>&1
+check "the next enter: the other desktop's copies are intact" "grep -q nautilus \"$OUT\" && grep -q '(0, 8)' \"$TOUT/v1/gaps\""
+check "the next enter: Lapin UX's choices are in place" "grep -q cosmic-files \"$M\" && grep -q cosmic-files \"$IN\" && grep -q '(0, 4)' \"$THEME/v1/gaps\" && grep -q '(0, 4)' \"$TIN/v1/gaps\" && [ ! -e \"$LEDGER\" ]"
+bash "$DS" leave >> "$HOME/x12.txt" 2>&1
+check "the leave after that: the other desktop's settings are back" "grep -q nautilus \"$M\" && grep -q '(0, 8)' \"$THEME/v1/gaps\" && [ ! -e \"$LEDGER\" ]"
 }
 # fakebin/pgrep only sees processes this run started, never the surrounding session
 if [ -n "${SCEN:-}" ]; then export LAPIN_TEST_ROOT=$$; "scen$SCEN"; exit $fail; fi
