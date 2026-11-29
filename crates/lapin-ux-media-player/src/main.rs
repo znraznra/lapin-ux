@@ -406,6 +406,8 @@ struct App {
     search: String,
     queue: Vec<Item>,
     index: Option<usize>,
+    /// The item on an engine or held for one. Clearing the queue leaves it playing.
+    playing: Option<Item>,
     /// Station being played, so the star and the stream title can follow it.
     station: Option<usize>,
     show_queue: bool,
@@ -573,13 +575,18 @@ impl App {
     /// when the same play is started again on the other engine.
     fn dispatch(&mut self, i: usize, count: bool) {
         let Some(item) = self.queue.get(i).cloned() else { return };
+        self.start_item(Some(i), item, count);
+    }
+
+    /// As `dispatch`, for an item that may have left the queue (`at` is then `None`).
+    fn start_item(&mut self, at: Option<usize>, item: Item, count: bool) {
         // a newer choice replaces a held one
         if self.waiting.is_some() {
             self.finish_playback();
         }
         let route = route(item.kind == Kind::Video, self.video.is_some(), self.video_failed, self.music_pending());
         if route == Route::Wait {
-            return self.hold(i, item, count);
+            return self.hold(at, item, count);
         }
         let use_video = route == Route::Video;
         let Some(engine) = (if use_video { self.video.clone() } else { self.engine.clone() }) else {
@@ -600,7 +607,8 @@ impl App {
             self.clear_media();
         }
         self.playback += 1;
-        self.index = Some(i);
+        self.index = at;
+        self.playing = Some(item.clone());
         // A station keeps its star and stream title whichever way it was reached
         // (queue, next, previous); anything else is not a station.
         self.station = if item.stream { self.stations.iter().position(|s| s.url == item.target) } else { None };
@@ -625,15 +633,16 @@ impl App {
         self.engine.is_none() && self.problem.is_none()
     }
 
-    /// Keeps item `i` as the one on now until the engine it needs has started.
-    fn hold(&mut self, i: usize, item: Item, count: bool) {
+    /// Keeps `item` as the one on now until the engine it needs has started.
+    fn hold(&mut self, at: Option<usize>, item: Item, count: bool) {
         for e in [&self.engine, &self.video].into_iter().flatten() {
             e.stop();
         }
         self.finish_playback();
-        self.index = Some(i);
+        self.index = at;
         self.station = None;
-        self.now = Now { title: item.title, artist: item.artist, ..Default::default() };
+        self.now = Now { title: item.title.clone(), artist: item.artist.clone(), ..Default::default() };
+        self.playing = Some(item);
         self.confirmed_pos = 0.0;
         self.awaiting_start = true;
         self.waiting = Some(count);
@@ -648,10 +657,9 @@ impl App {
 
     /// Starts the held item once there is an engine, or none, for it to go to.
     fn resume(&mut self) {
-        let (Some(count), Some(i)) = (self.waiting, self.index) else { return };
-        let video_file = self.queue.get(i).is_some_and(|q| q.kind == Kind::Video);
-        if route(video_file, self.video.is_some(), self.video_failed, self.music_pending()) != Route::Wait {
-            self.dispatch(i, count);
+        let (Some(count), Some(item)) = (self.waiting, self.playing.clone()) else { return };
+        if route(item.kind == Kind::Video, self.video.is_some(), self.video_failed, self.music_pending()) != Route::Wait {
+            self.start_item(self.index, item, count);
         }
     }
 
@@ -668,6 +676,7 @@ impl App {
     fn finish_playback(&mut self) {
         self.playback += 1;
         self.index = None;
+        self.playing = None;
         self.now = Now::default();
         self.video_on = false;
         self.frame = None;
@@ -771,9 +780,9 @@ impl App {
                 } else if id == engine::SUB_ID {
                     self.notice = Some(format!("That subtitle file could not be loaded ({why})."));
                 } else if id >= engine::FILTER_ID {
-                    self.notice = Some(format!("That picture setting could not be applied ({why})."));
                     // a late answer about an older filter says nothing about the newest one
                     if id == engine::FILTER_ID + self.filter_seq {
+                        self.notice = Some(format!("That picture setting could not be applied ({why})."));
                         self.sent_filter = None;
                     }
                 }
@@ -867,7 +876,8 @@ impl App {
             let item = Item::new(p.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or(target.clone()), String::new(), target.clone(), library::kind_of(p).unwrap_or(Kind::Audio));
             self.queue.push(item);
         }
-        if !self.queue.is_empty() && self.index.is_none() {
+        // something already on, even if it has left the queue, is not replaced
+        if !self.queue.is_empty() && self.playing.is_none() {
             self.play_index(0);
         }
     }
@@ -914,14 +924,15 @@ impl App {
     fn video_gone(&mut self, why: &str) {
         self.video = None;
         self.video_failed = true;
-        let interrupted = if self.video_on { self.index } else { None };
+        let interrupted = if self.video_on { self.playing.take() } else { None };
+        let at = self.index;
         if self.video_on {
             self.finish_playback();
         }
         self.fallback = Some(format!("Video cannot be shown inside this window ({why}). Videos open in their own window instead."));
         match interrupted {
             // the same play, started again from the beginning in mpv's own window
-            Some(i) => self.dispatch(i, false),
+            Some(item) => self.start_item(at, item, false),
             None => self.resume(),
         }
         self.start_queue();
@@ -2201,6 +2212,7 @@ impl cosmic::Application for App {
             search: String::new(),
             queue: Vec::new(),
             index: None,
+            playing: None,
             station: None,
             show_queue: false,
             hide_video_queue: false,
@@ -2450,6 +2462,24 @@ mod tests {
         // music is never held back
         assert_eq!(route(false, false, false, true), Route::Music);
         assert_eq!(route(false, true, false, false), Route::Music);
+    }
+
+    #[test]
+    fn a_video_still_reopens_after_the_queue_was_cleared() {
+        let (mut app, _) = <App as cosmic::Application>::init(Core::default(), Vec::new());
+        let item = Item::new("clip".into(), String::new(), "/videos/clip.mkv".into(), Kind::Video);
+        // playing in the window
+        app.queue = vec![item.clone()];
+        app.index = Some(0);
+        app.playing = Some(item);
+        app.video_on = true;
+        let _ = app.do_action(Action::ClearQueue);
+        app.video_gone("test");
+        // no music engine has started here, so the same play is held for it
+        assert_eq!(app.waiting, Some(false));
+        assert_eq!(app.playing.as_ref().map(|i| i.target.as_str()), Some("/videos/clip.mkv"));
+        assert_eq!(app.index, None);
+        assert!(app.queue.is_empty());
     }
 
     #[test]
