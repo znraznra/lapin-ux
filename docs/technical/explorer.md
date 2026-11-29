@@ -147,6 +147,14 @@ is always listed under This PC, on the page and in the left pane, connected or
 not; opening one that isn't connected connects it first (`LapinOpenMapped`),
 and a whole server (`smb://server`) is browsed instead. "…" > Disconnect
 network drive forgets the drive shown and disconnects it.
+Networks finds shares by itself (#153): besides what gvfs lists, the page adds
+mapped drives, shares that are already connected, and file servers on the local
+network. Servers are found by asking each address of the local subnet (at most
+a /22, 64 at a time, 300 ms each) whether it accepts SMB connections on port
+445 (`tab::lapin_scan_smb_hosts`), so it needs no NetBIOS (SMB1), WS-Discovery
+or Avahi. A found server opens as `smb://address/` and asks for the sign-in
+when its shares are listed. Only in the Lapin session; COSMIC's own session
+shows the stock page.
 The uninstaller lists the `lapin-explorer` package in `LAPIN_PKGS` and `STOCK`.
 
 **File dialogs** (`lapin-ux-portal`, COSMIC's portal built with a COSMIC Files patch)
@@ -191,7 +199,15 @@ column; the full path is the tooltip. Clicking the chevron or title of Quick
 access, Favorites or Recent folds or unfolds its content, the chevron turns, and
 the thin line stays. On Networks and Recycle Bin the pane follows the selected
 item too, and the same empty message shows only while nothing is selected, instead
-of a stale or blank pane (the same goes for any tab with nothing selected). This is Lapin-only
+of a stale or blank pane (the same goes for any tab with nothing selected).
+What the pane shows (#170, patch 0040): a drive adds File system and Address
+(the mount source, read from `/proc/self/mountinfo` by longest mount point) below
+its capacity; a deleted item in Recycle Bin shows Original location, Date deleted
+and Size (or the item count for a folder); a server or share under Networks, and
+a share picked on This PC that has no local path, shows its Address. Several
+picked items say "N items selected" with the total size, deleted files included.
+Navigating clears the old details, and nothing picked no longer falls back to the
+parent folder's details. This is Lapin-only
 (`config::lapin_session()`); COSMIC's own session is stock.
 
 **Narrow windows** (#151): the file list keeps at least 420 px. Below that
