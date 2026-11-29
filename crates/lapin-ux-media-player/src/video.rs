@@ -637,6 +637,8 @@ impl Player {
                 }
                 ffi::mpv_event_id_MPV_EVENT_END_FILE => {
                     self.file_open = false;
+                    // The next file tries the first choice again, not this file's fallback.
+                    self.set_hwdec(hwdec_start(self.gpu));
                     // SAFETY: END_FILE events carry an mpv_event_end_file.
                     let end = unsafe { &*(ev.data as *const ffi::mpv_event_end_file) };
                     if let Some(e) = end_event(end.reason, || error_text(end.error)) {
