@@ -233,7 +233,7 @@ item_save() {   # kind name dest
     [ "$DRY" = 1 ] && return 0
     mkdir -p "$(dirname "$3")" || return 1
     tmp="$3.lapin-new"
-    rm -rf "$tmp"
+    clear_path "$tmp" || return 1
     if [ "$1" = dconf ]; then
         # A successful read of an unset key leaves an empty copy (the existing
         # "unset" convention). A failed read, or no dconf, is a failure.
@@ -244,6 +244,8 @@ item_save() {   # kind name dest
         # save it as absent, never as an empty copy that would later wipe the
         # value (#46). mimeapps.list is often a relative symlink: keep its
         # contents, not the link.
+        # A folder that can't be listed isn't an empty one.
+        if [ -d "$f" ] && ! ls -A "$f" >/dev/null 2>&1; then return 1; fi
         if has_value "$f"; then
             if [ "$1" = mimeapps ]; then cp -aL "$f" "$tmp"; else cp -a "$f" "$tmp"; fi ||
                 { rm -rf "$tmp"; return 1; }
@@ -256,6 +258,11 @@ item_save() {   # kind name dest
         fi
     fi
     replace_copy "$tmp" "$3" "$out"
+}
+# Remove a staging path. Fails when something is still there.
+clear_path() {   # path
+    rm -rf "$1" 2>/dev/null
+    [ ! -e "$1" ] && [ ! -L "$1" ]
 }
 # A saved or live value that holds something: a non-empty file, or a folder
 # with something in it.
@@ -336,7 +343,7 @@ item_apply() {   # kind name src
         # complete copy that reached the disk replaces the live value: a failed
         # one (a full disk) leaves it as it is.
         run mkdir -p "$(dirname "$f")" || return 1
-        run rm -rf "$f.lapin-new"
+        run clear_path "$f.lapin-new" || return 1
         if run cp -a "$3" "$f.lapin-new" && run sync -- "$f.lapin-new" 2>/dev/null &&
             put_in_place "$f.lapin-new" "$f"; then
             return 0
@@ -530,7 +537,7 @@ other_desktops_value() {   # kind name dest
     [ "$DRY" = 1 ] && return 0
     sp=$(snap_path "$1" "$2")
     mkdir -p "$(dirname "$3")" || return 1
-    rm -rf "$tmp"
+    clear_path "$tmp" || return 1
     # Staged like item_save: the old copy stays until the new one is whole.
     if snap_usable "$1" "$2"; then
         if [ -e "$sp.absent" ]; then out="$3.absent"; : > "$tmp"; else cp -a "$sp" "$tmp"; fi
@@ -741,7 +748,11 @@ enter_session() {
     [ "$DRY" = 1 ] || rm -f "$SKIPPED"
     while read -r kind name; do
         # Nothing to swap without dconf, and the saved copies stay as they are.
-        [ "$kind" = dconf ] && ! dconf_ok && continue
+        if [ "$kind" = dconf ] && ! dconf_ok; then
+            # Not swapped now, so leaving must not hand it back either.
+            [ "$DRY" = 1 ] || { mkdir -p "$STATE" && echo "$kind $name" >> "$SKIPPED"; } 2>/dev/null || return 1
+            continue
+        fi
         out=$(store_path "$OUTSIDE" "$kind" "$name")
         in=$(store_path "$INSIDE" "$kind" "$name")
         if ledger_has "$kind" "$name"; then
