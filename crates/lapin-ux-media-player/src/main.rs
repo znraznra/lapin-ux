@@ -146,6 +146,12 @@ enum BarMenu {
     Chapters,
     Speed,
     Adjust,
+    Picture,
+}
+
+/// A panel row: what it is, and a button showing the choice that moves to the next one.
+fn cycle_row<'a>(label: &'static str, value: String, msg: Message) -> Element<'a, Message> {
+    row::with_capacity(2).spacing(4).align_y(Alignment::Center).push(text::body(label).width(Length::Fill)).push(button::text(value).on_press(msg)).into()
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -327,6 +333,9 @@ enum Message {
     CycleAspect,
     CycleEncoding,
     Rotate,
+    /// Lowers (-1), raises (1) or resets (0) the colour control at this place in `video::COLOURS`.
+    Colour(usize, i8),
+    CycleScaling,
     /// One frame forward (true) or back; pauses the video.
     FrameStep(bool),
     /// Redraws the picture page so the control bar can hide by itself.
@@ -381,6 +390,7 @@ enum Switch {
     UseTags,
     ShowCovers,
     GpuVideo,
+    Deinterlace,
 }
 
 struct App {
@@ -470,10 +480,17 @@ struct App {
     /// Playback speed, the chosen subtitle colour (index into `video::SUB_COLORS`), and the Adjust panel values.
     speed: f64,
     sub_color: usize,
-    /// Picture shape, subtitle text encoding (indexes into `video::ASPECTS` and `video::ENCODINGS`) and rotation in degrees.
+    /// Picture shape, subtitle text encoding (indexes into `video::ASPECTS` and `video::ENCODINGS`) and the user's turn in degrees.
     aspect: usize,
     encoding: usize,
     rotation: u16,
+    /// The turns the decoded pictures and the file ask for, as the video engine reports them.
+    frame_rotation: u16,
+    track_rotation: u16,
+    /// Colour controls, in the order of `video::COLOURS`.
+    colours: [i16; 5],
+    /// The picture filter the video engine was last given.
+    sent_filter: String,
     tune: [f64; 4],
 }
 
@@ -671,7 +688,17 @@ impl App {
                     self.notice = Some(format!("The player did not accept that jump ({why})."));
                 } else if id == engine::SUB_ID {
                     self.notice = Some(format!("That subtitle file could not be loaded ({why})."));
+                } else if id == engine::FILTER_ID {
+                    self.notice = Some(format!("That picture setting could not be applied ({why})."));
                 }
+            }
+            E::FrameRotation(degrees) => {
+                self.frame_rotation = degrees;
+                self.apply_filter();
+            }
+            E::TrackRotation(degrees) => {
+                self.track_rotation = degrees;
+                self.apply_filter();
             }
             E::Duration(d) => self.now.dur = d,
             E::Volume(v) => self.volume = v,
@@ -767,12 +794,18 @@ impl App {
                 self.video = Some(eng);
                 self.video_failed = false;
                 self.fallback = None;
+                // a new engine knows nothing of the turn or filter the last one had
+                self.frame_rotation = 0;
+                self.track_rotation = 0;
+                self.sent_filter.clear();
+                self.apply_picture_settings();
                 self.start_queue();
             }
             video::Out::Event(E::Failed(why)) => self.video_gone(&why),
             video::Out::Unavailable(why) => self.video_gone(&why),
             video::Out::Event(e) => {
-                if self.video_on {
+                // the turn is followed even when nothing plays, so the next file cannot inherit a stale one
+                if self.video_on || matches!(e, E::FrameRotation(_) | E::TrackRotation(_)) {
                     self.engine_event(e);
                 }
             }
@@ -1035,7 +1068,27 @@ impl App {
         self.bar_menu = None;
     }
 
-    /// mpv keeps delays and subtitle size from one file to the next; each new file starts from the defaults.
+    /// Gives the video engine the turn and colour filter, when it differs from what it has.
+    fn apply_filter(&mut self) {
+        let Some(e) = &self.video else { return };
+        let turn = video::picture_turn(video::file_turn(self.frame_rotation, self.track_rotation), self.rotation);
+        let filter = video::picture_filter(turn, &self.colours);
+        if filter != self.sent_filter {
+            e.set_filter(&filter);
+            self.sent_filter = filter;
+        }
+    }
+
+    /// The picture settings kept from one run to the next: deinterlacing and scaling.
+    fn apply_picture_settings(&self) {
+        let Some(e) = &self.video else { return };
+        e.set("deinterlace", json!(if self.settings.deinterlace { "yes" } else { "no" }));
+        let (_, zimg, scaler) = video::SCALINGS[video::scaling_index(&self.settings.scaling)];
+        e.set("sws-allow-zimg", json!(zimg));
+        e.set("sws-scaler", json!(scaler));
+    }
+
+    /// mpv keeps delays, subtitle size and filters from one file to the next; each new file starts from the defaults.
     fn reset_tune(&mut self) {
         if let Some(e) = self.video.clone() {
             if self.aspect != 0 {
@@ -1044,13 +1097,12 @@ impl App {
             if self.encoding != 0 {
                 e.set("sub-codepage", json!(video::ENCODINGS[0].1));
             }
-            if self.rotation != 0 {
-                e.set("video-rotate", json!(0));
-            }
         }
         self.aspect = 0;
         self.encoding = 0;
         self.rotation = 0;
+        self.colours = [0; 5];
+        self.apply_filter();
         if self.sub_color != 0 {
             self.sub_color = 0;
             if let Some(e) = &self.video {
@@ -1472,6 +1524,8 @@ impl App {
         col = col.push(widget::toggler(self.settings.use_tags).label("Read titles, artists and albums from the files".to_string()).on_toggle(|_| Message::Toggle(Switch::UseTags)));
         col = col.push(widget::toggler(self.settings.show_covers).label("Show album pictures".to_string()).on_toggle(|_| Message::Toggle(Switch::ShowCovers)));
         col = col.push(widget::toggler(self.settings.gpu_video).label("Use the graphics card to play video".to_string()).on_toggle(|_| Message::Toggle(Switch::GpuVideo)));
+        col = col.push(widget::toggler(self.settings.deinterlace).label("Smooth interlaced video".to_string()).on_toggle(|_| Message::Toggle(Switch::Deinterlace)));
+        col = col.push(cycle_row("Video scaling", video::SCALINGS[video::scaling_index(&self.settings.scaling)].0.to_string(), Message::CycleScaling));
         col = col.push(text::heading("Sound output"));
         if self.devices.is_empty() {
             col = col.push(text::caption("No sound outputs found"));
@@ -1522,7 +1576,7 @@ impl App {
         let mut layers = cosmic::iced::widget::stack![area];
         if show_bar || paused {
             let exit = button::icon(icon::from_name(if fullscreen { "view-restore-symbolic" } else { "view-fullscreen-symbolic" })).name(if fullscreen { "Leave full screen" } else { "Full screen" }).on_press(Message::ToggleFullscreen);
-            let mut buttons = row::with_capacity(8).align_y(Alignment::Center);
+            let mut buttons = row::with_capacity(9).align_y(Alignment::Center);
             let loop_icon = if self.loop_a || self.loop_b { "media-playlist-repeat-symbolic" } else { "media-playlist-repeat-song-symbolic" };
             if self.chapters.len() > 1 {
                 buttons = buttons.push(button::icon(icon::from_name("view-list-symbolic")).name("Chapters").on_press(Message::Bar(BarMenu::Chapters)));
@@ -1539,6 +1593,7 @@ impl App {
             buttons = buttons
                 .push(button::icon(icon::from_name(loop_icon)).name(video::loop_label(self.loop_a, self.loop_b)).on_press(Message::AbLoop))
                 .push(button::text(video::speed_label(self.speed)).on_press(Message::Bar(BarMenu::Speed)))
+                .push(button::icon(icon::from_name("image-x-generic-symbolic")).name("Picture").on_press(Message::Bar(BarMenu::Picture)))
                 .push(button::icon(icon::from_name("preferences-system-symbolic")).name("Adjust subtitles and sound delay").on_press(Message::Bar(BarMenu::Adjust)));
             let mut overlay = column::with_capacity(3).push(widget::space::vertical());
             let item = |label: String, selected: bool, msg: Message| button::custom(text::body(label)).width(Length::Fill).padding([6, 12]).class(lapin_ux_ui::nav_item(selected)).on_press(msg);
@@ -1570,13 +1625,8 @@ impl App {
                         colors = colors.push(button::custom(text::body(*name)).padding([4, 8]).class(lapin_ux_ui::nav_item(self.sub_color == n)).on_press(Message::SubColor(n)));
                     }
                     menu = menu.push(colors);
-                    let cycle = |label: &str, value: String, msg: Message| {
-                        row::with_capacity(2).spacing(4).align_y(Alignment::Center).push(text::body(label.to_string()).width(Length::Fill)).push(button::text(value).on_press(msg))
-                    };
                     menu = menu
-                        .push(cycle("Picture shape", video::ASPECTS[self.aspect].0.to_string(), Message::CycleAspect))
-                        .push(cycle("Rotate", format!("{} degrees", self.rotation), Message::Rotate))
-                        .push(cycle("Subtitle text", video::ENCODINGS[self.encoding].0.to_string(), Message::CycleEncoding))
+                        .push(cycle_row("Subtitle text", video::ENCODINGS[self.encoding].0.to_string(), Message::CycleEncoding))
                         .push(
                             row::with_capacity(3)
                                 .spacing(4)
@@ -1586,6 +1636,30 @@ impl App {
                                 .push(button::icon(icon::from_name("go-next-symbolic")).name("Forward one frame").on_press(Message::FrameStep(true))),
                         );
                     menu = menu.push(text::caption("Press a delay, size or position value to reset it."));
+                    overlay = overlay.push(float_right(container(menu).padding(8).width(Length::Fixed(460.0)).class(theme::Container::Background).into()));
+                }
+                Some(BarMenu::Picture) => {
+                    let mut menu = column::with_capacity(11)
+                        .spacing(4)
+                        .push(text::heading("Picture"))
+                        .push(cycle_row("Picture shape", video::ASPECTS[self.aspect].0.to_string(), Message::CycleAspect))
+                        .push(cycle_row("Rotate", format!("{} degrees", self.rotation), Message::Rotate));
+                    for (i, colour) in video::COLOURS.iter().enumerate() {
+                        let name = colour.name();
+                        menu = menu.push(
+                            row::with_capacity(4)
+                                .spacing(4)
+                                .align_y(Alignment::Center)
+                                .push(text::body(name).width(Length::Fill))
+                                .push(button::icon(icon::from_name("list-remove-symbolic")).name(format!("{name} lower")).on_press(Message::Colour(i, -1)))
+                                .push(button::text(video::colour_label(self.colours[i])).on_press(Message::Colour(i, 0)))
+                                .push(button::icon(icon::from_name("list-add-symbolic")).name(format!("{name} higher")).on_press(Message::Colour(i, 1))),
+                        );
+                    }
+                    menu = menu
+                        .push(widget::toggler(self.settings.deinterlace).label("Smooth interlaced video".to_string()).on_toggle(|_| Message::Toggle(Switch::Deinterlace)))
+                        .push(cycle_row("Scaling", video::SCALINGS[video::scaling_index(&self.settings.scaling)].0.to_string(), Message::CycleScaling))
+                        .push(text::caption("Press a colour value to reset it."));
                     overlay = overlay.push(float_right(container(menu).padding(8).width(Length::Fixed(460.0)).class(theme::Container::Background).into()));
                 }
                 Some(BarMenu::Speed) => {
@@ -1768,9 +1842,21 @@ impl App {
             }
             Message::Rotate => {
                 self.rotation = video::rotate_next(self.rotation);
-                if let Some(e) = &self.video {
-                    e.set("video-rotate", json!(self.rotation));
+                self.apply_filter();
+                self.last_activity = std::time::Instant::now();
+            }
+            Message::Colour(i, dir) => {
+                if let Some(value) = self.colours.get_mut(i) {
+                    *value = video::colour_step(*value, dir);
                 }
+                self.apply_filter();
+                self.last_activity = std::time::Instant::now();
+            }
+            Message::CycleScaling => {
+                let next = (video::scaling_index(&self.settings.scaling) + 1) % video::SCALINGS.len();
+                self.settings.scaling = video::SCALINGS[next].0.to_string();
+                self.save_settings();
+                self.apply_picture_settings();
                 self.last_activity = std::time::Instant::now();
             }
             Message::FrameStep(forward) => {
@@ -1862,9 +1948,15 @@ impl App {
                     self.notice = Some("Video stopped to apply the graphics card setting.".to_string());
                 }
             }
+            Message::Toggle(Switch::Deinterlace) => {
+                self.settings.deinterlace = !self.settings.deinterlace;
+                self.save_settings();
+                self.apply_picture_settings();
+                self.last_activity = std::time::Instant::now();
+            }
             Message::Toggle(sw) => {
                 match sw {
-                    Switch::GpuVideo => {}
+                    Switch::GpuVideo | Switch::Deinterlace => {}
                     Switch::UseTags => self.settings.use_tags = !self.settings.use_tags,
                     Switch::ShowCovers => self.settings.show_covers = !self.settings.show_covers,
                 }
@@ -2057,6 +2149,10 @@ impl cosmic::Application for App {
             aspect: 0,
             encoding: 0,
             rotation: 0,
+            frame_rotation: 0,
+            track_rotation: 0,
+            colours: [0; 5],
+            sent_filter: String::new(),
             tune: TUNES.map(video::Tune::default_value),
         };
         match library::load_stations() {

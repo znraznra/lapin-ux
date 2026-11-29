@@ -98,6 +98,16 @@ pub fn unpack_size(v: u64) -> (u32, u32) {
     ((v >> 32) as u32, (v & 0xffff_ffff) as u32)
 }
 
+/// A rotation property as 0 to 359; 0 when mpv has none to give.
+fn degrees(value: &Value) -> u16 {
+    value.as_f64().map_or(0, |d| (d as i64).rem_euclid(360) as u16)
+}
+
+/// The turn a file asks for: what its pictures carry, else what the file says.
+pub fn file_turn(frame: u16, track: u16) -> u16 {
+    if frame != 0 { frame } else { track }
+}
+
 /// mpv's "rgb0" has no alpha, so the unused byte is whatever was in memory.
 /// The picture is opaque.
 pub fn make_opaque(pixels: &mut [u8]) {
@@ -121,6 +131,8 @@ pub fn map_property(name: &str, value: &Value) -> Vec<Event> {
         "track-list" => vec![Event::Tracks(parse_tracks(value.as_str().unwrap_or("")))],
         "chapter-list" => vec![Event::Chapters(parse_chapters(value.as_str().unwrap_or("")))],
         "chapter" => vec![Event::Chapter(value.as_f64().map_or(-1, |c| c as i64))],
+        "video-dec-params/rotate" => vec![Event::FrameRotation(degrees(value))],
+        "current-tracks/video/demux-rotation" => vec![Event::TrackRotation(degrees(value))],
         "ab-loop-a" | "ab-loop-b" => vec![Event::LoopPoint(name.ends_with('b'), loop_is_set(value))],
         "metadata/by-key/Artist" => vec![Event::Artist(value.as_str().unwrap_or("").into())],
         "metadata/by-key/Album" => vec![Event::Album(value.as_str().unwrap_or("").into())],
@@ -199,6 +211,91 @@ pub fn next_index(current: usize, len: usize) -> usize {
 /// Picture rotation after one more turn of 90 degrees clockwise.
 pub fn rotate_next(degrees: u16) -> u16 {
     (degrees % 360 + 90) % 360
+}
+
+/// The turn the window has to give the picture: what the file asks for plus the
+/// Rotate button. libmpv's software renderer draws frames as they come, so both
+/// are done by the video filter. A file turn that is not a quarter turn is not
+/// applied, so only the button counts for those.
+pub fn picture_turn(file: u16, user: u16) -> u16 {
+    let file = if file % 90 == 0 { file % 360 } else { 0 };
+    (file + user % 360) % 360
+}
+
+/// A colour control, from -100 to 100 with 0 as the file's own picture.
+/// The software renderer ignores mpv's colour settings, so these are a video
+/// filter too.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Colour {
+    Brightness,
+    Contrast,
+    Saturation,
+    Gamma,
+    Hue,
+}
+
+/// The order of the controls, and of the values given to `picture_filter`.
+pub const COLOURS: [Colour; 5] = [Colour::Brightness, Colour::Contrast, Colour::Saturation, Colour::Gamma, Colour::Hue];
+
+impl Colour {
+    pub fn name(self) -> &'static str {
+        match self {
+            Colour::Brightness => "Brightness",
+            Colour::Contrast => "Contrast",
+            Colour::Saturation => "Saturation",
+            Colour::Gamma => "Gamma",
+            Colour::Hue => "Hue",
+        }
+    }
+}
+
+/// One press of the minus (`dir` < 0) or plus (`dir` > 0) button; 0 resets.
+pub fn colour_step(value: i16, dir: i8) -> i16 {
+    if dir == 0 {
+        0
+    } else {
+        value.saturating_add(10 * i16::from(dir.signum())).clamp(-100, 100)
+    }
+}
+
+pub fn colour_label(value: i16) -> String {
+    if value == 0 { "0".to_string() } else { format!("{value:+}") }
+}
+
+/// mpv's `vf` setting for a picture turned `turn` degrees clockwise with these
+/// colour changes (in `COLOURS` order). Empty when the picture needs neither.
+pub fn picture_filter(turn: u16, colours: &[i16; 5]) -> String {
+    let mut steps = Vec::new();
+    match turn % 360 {
+        90 => steps.push("transpose=clock".to_string()),
+        180 => steps.push("hflip,vflip".to_string()),
+        270 => steps.push("transpose=cclock".to_string()),
+        _ => {}
+    }
+    let [brightness, contrast, saturation, gamma, hue] = colours.map(|v| f64::from(v.clamp(-100, 100)) / 100.0);
+    if colours[..4].iter().any(|&v| v != 0) {
+        steps.push(format!(
+            "eq=contrast={:.2}:brightness={:.3}:saturation={:.2}:gamma={:.3}",
+            1.0 + contrast,
+            brightness / 2.0,
+            1.0 + saturation,
+            gamma.exp2()
+        ));
+    }
+    if colours[4] != 0 {
+        steps.push(format!("hue=h={:.0}", hue * 180.0));
+    }
+    if steps.is_empty() { String::new() } else { format!("lavfi=[{}]", steps.join(",")) }
+}
+
+/// How the picture is resized to the window: name, then mpv's `sws-allow-zimg`
+/// and `sws-scaler`. A chosen scaler only counts with zimg off.
+pub const SCALINGS: [(&str, &str, &str); 4] =
+    [("Automatic", "yes", "lanczos"), ("Fast", "no", "fast-bilinear"), ("Smooth", "no", "bicubic"), ("Sharp", "no", "lanczos")];
+
+/// The saved scaling choice's place in `SCALINGS`; anything unknown is Automatic.
+pub fn scaling_index(name: &str) -> usize {
+    SCALINGS.iter().position(|s| s.0 == name).unwrap_or(0)
 }
 
 /// The audio, subtitle and video tracks in libmpv's `track-list` (JSON text).
@@ -326,6 +423,8 @@ const OBSERVED: &[(&str, Kind)] = &[
     ("ab-loop-a", Kind::Text),
     ("ab-loop-b", Kind::Text),
     ("hwdec-current", Kind::Text),
+    ("video-dec-params/rotate", Kind::Double),
+    ("current-tracks/video/demux-rotation", Kind::Double),
     ("metadata/by-key/Artist", Kind::Text),
     ("metadata/by-key/Album", Kind::Text),
 ];
@@ -437,11 +536,14 @@ impl Player {
             }
             let conf = engine::config_dir().join("mpv");
             let _ = std::fs::create_dir_all(&conf);
-            let opts: [(&str, String); 14] = [
+            let opts: [(&str, String); 15] = [
                 // Our own folder: the user's ~/.config/mpv is neither read nor changed.
                 ("config", "no".into()),
                 ("config-dir", conf.display().to_string()),
                 ("vo", "libmpv".into()),
+                // The software renderer cannot turn a picture, so mpv is told to leave
+                // the turn alone and the app's own picture filter does it.
+                ("video-rotate", "no".into()),
                 ("hwdec", hwdec_start(gpu).into()),
                 ("idle", "yes".into()),
                 ("keep-open", "no".into()),
@@ -883,6 +985,11 @@ mod tests {
         assert!(matches!(&map_property("chapter-list", &json!("[]"))[..], [Event::Chapters(v)] if v.is_empty()));
         assert!(matches!(map_property("chapter", &json!(2.0))[..], [Event::Chapter(2)]));
         assert!(matches!(map_property("chapter", &Value::Null)[..], [Event::Chapter(-1)]));
+        assert!(matches!(map_property("video-dec-params/rotate", &json!(90.0))[..], [Event::FrameRotation(90)]));
+        assert!(matches!(map_property("current-tracks/video/demux-rotation", &json!(-90.0))[..], [Event::TrackRotation(270)]));
+        assert!(matches!(map_property("current-tracks/video/demux-rotation", &Value::Null)[..], [Event::TrackRotation(0)]));
+        assert_eq!(file_turn(90, 180), 90);
+        assert_eq!(file_turn(0, 180), 180);
         assert!(matches!(map_property("ab-loop-a", &json!("12.5"))[..], [Event::LoopPoint(false, true)]));
         assert!(matches!(map_property("ab-loop-b", &json!("no"))[..], [Event::LoopPoint(true, false)]));
         assert_ne!(loop_label(false, false), loop_label(true, false));
@@ -949,6 +1056,27 @@ mod tests {
         assert_eq!(next_index(0, 0), 0);
         assert_eq!(rotate_next(270), 0);
         assert_eq!(rotate_next(0), 90);
+        // the file's own turn and the button add up
+        assert_eq!(picture_turn(90, 0), 90);
+        assert_eq!(picture_turn(90, 270), 0);
+        assert_eq!(picture_turn(180, 270), 90);
+        // only quarter turns from the file are applied
+        assert_eq!(picture_turn(45, 90), 90);
+        assert_eq!(colour_step(0, 1), 10);
+        assert_eq!(colour_step(95, 1), 100);
+        assert_eq!(colour_step(-100, -1), -100);
+        assert_eq!(colour_step(40, 0), 0);
+        assert_eq!([colour_label(10), colour_label(0), colour_label(-20)], ["+10", "0", "-20"]);
+        assert_eq!(picture_filter(0, &[0; 5]), "");
+        assert_eq!(picture_filter(90, &[0; 5]), "lavfi=[transpose=clock]");
+        assert_eq!(picture_filter(180, &[0; 5]), "lavfi=[hflip,vflip]");
+        assert_eq!(picture_filter(0, &[0, 0, 0, 0, -50]), "lavfi=[hue=h=-90]");
+        assert_eq!(
+            picture_filter(270, &[20, -30, 100, 100, 100]),
+            "lavfi=[transpose=cclock,eq=contrast=0.70:brightness=0.100:saturation=2.00:gamma=2.000,hue=h=180]"
+        );
+        assert_eq!(scaling_index("Sharp"), 3);
+        assert_eq!(scaling_index("from a newer version"), 0);
         assert_eq!(ASPECTS[0].1, "-1");
         assert_eq!(ENCODINGS[0].1, "auto");
     }

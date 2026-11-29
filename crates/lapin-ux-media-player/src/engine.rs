@@ -57,6 +57,10 @@ pub enum Event {
     StreamTitle(String),
     /// A picture or video track is playing (mpv opens its own video window).
     HasVideo(bool),
+    /// The turn the video's pictures carry, in degrees clockwise (video engine only).
+    FrameRotation(u16),
+    /// The turn the video file itself asks for, in degrees clockwise.
+    TrackRotation(u16),
     /// The audio and subtitle tracks of the file (video engine only).
     Tracks(Vec<Track>),
     /// The sound outputs mpv can use: (name, description).
@@ -84,6 +88,8 @@ pub struct Engine {
 pub const SEEK_ID: u64 = 9001;
 /// `request_id` of adding a subtitle file, so a file that cannot be read is reported.
 pub const SUB_ID: u64 = 9002;
+/// `request_id` of the picture filter (turn and colours), so a refusal is reported.
+pub const FILTER_ID: u64 = 9003;
 
 impl Engine {
     /// A handle plus the receiving end, for an engine that is not the mpv process (the embedded video one).
@@ -118,6 +124,10 @@ impl Engine {
     /// Add a subtitle file to what is playing and show it.
     pub fn add_subtitle(&self, path: &str) {
         self.command_with_id(vec![json!("sub-add"), json!(path), json!("select")], SUB_ID);
+    }
+    /// Replace the video filters with this one; empty removes them.
+    pub fn set_filter(&self, filter: &str) {
+        self.command_with_id(vec![json!("set_property"), json!("vf"), json!(filter)], FILTER_ID);
     }
     pub fn frame_step(&self) {
         self.command(vec![json!("frame-step")]);
