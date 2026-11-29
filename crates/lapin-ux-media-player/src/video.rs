@@ -27,7 +27,7 @@ use crate::engine::{self, Engine, Event};
 pub enum Out {
     Event(Event),
     /// The newest picture, already scaled to the size the window asked for.
-    Frame(cosmic::widget::image::Handle),
+    Frame(cosmic::widget::image::Handle, Arc<Ticket>),
     /// libmpv could not start; the window falls back to mpv's own window.
     Unavailable(String),
 }
@@ -68,7 +68,8 @@ pub fn hwdec_next(gpu: bool, current: &str, retried: bool) -> Option<String> {
         return Some(copy);
     }
     // Nothing on the card could be used directly: try the copy methods once.
-    if (current.is_empty() || current == "no") && !retried {
+    // An empty value only means libmpv has not decided yet.
+    if current == "no" && !retried {
         return Some("auto-copy-safe".into());
     }
     None
@@ -341,6 +342,61 @@ enum Msg {
 /// Frames waiting between the thread and the window; more are not drawn.
 const MAX_PENDING_FRAMES: usize = 2;
 
+/// One picture on its way to the window. Dropping it frees its place in line,
+/// so pictures still waiting in the window's own queue stay counted.
+#[derive(Debug)]
+pub struct Ticket(Arc<AtomicUsize>);
+
+impl Ticket {
+    fn take(pending: &Arc<AtomicUsize>) -> Arc<Ticket> {
+        pending.fetch_add(1, Ordering::Relaxed);
+        Arc::new(Ticket(pending.clone()))
+    }
+}
+
+impl Drop for Ticket {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
+/// What to do with libmpv's picture on this turn.
+#[derive(Debug, PartialEq, Eq, Clone, Copy)]
+enum Draw {
+    Nothing,
+    Skip,
+    Picture,
+}
+
+/// libmpv waits for every new picture to be taken, so one the window has no
+/// room for is still taken, without drawing it, and drawn later.
+fn draw_plan(fresh: bool, owed: bool, resized: bool, hidden: bool, full: bool) -> Draw {
+    if hidden || full {
+        if fresh { Draw::Skip } else { Draw::Nothing }
+    } else if fresh || owed || resized {
+        Draw::Picture
+    } else {
+        Draw::Nothing
+    }
+}
+
+/// Keeps events in order and only the newest picture of a batch. The picture
+/// goes out before any event that followed it.
+fn coalesce(batch: Vec<Out>) -> Vec<Out> {
+    let mut out = Vec::with_capacity(batch.len());
+    let mut newest = None;
+    for item in batch {
+        if matches!(item, Out::Frame(..)) {
+            newest = Some(item);
+        } else {
+            out.extend(newest.take());
+            out.push(item);
+        }
+    }
+    out.extend(newest);
+    out
+}
+
 struct Shared {
     out: mpsc::UnboundedSender<Out>,
     pending: Arc<AtomicUsize>,
@@ -348,7 +404,7 @@ struct Shared {
 }
 
 unsafe extern "C" fn wake_cb(d: *mut c_void) {
-    // SAFETY: `d` is the leaked Sender made in `run`, alive until the thread ends.
+    // SAFETY: `d` is the boxed Sender the thread owns; it is dropped after libmpv.
     let tx = unsafe { &*(d as *const std_mpsc::Sender<Msg>) };
     let _ = tx.send(Msg::Wake);
 }
@@ -363,6 +419,10 @@ struct Player {
     rc: *mut ffi::mpv_render_context,
     gpu: bool,
     retried: bool,
+    /// A file is between its start and end events.
+    file_open: bool,
+    /// A picture was taken without being drawn and still has to be shown.
+    owed: bool,
     buf: Vec<u8>,
     last: (u32, u32),
 }
@@ -425,7 +485,7 @@ impl Player {
                 };
                 ffi::mpv_observe_property(h, i as u64 + 1, n.as_ptr(), f);
             }
-            Ok(Player { h, rc: ctx, gpu, retried: false, buf: Vec::new(), last: (0, 0) })
+            Ok(Player { h, rc: ctx, gpu, retried: false, file_open: false, owed: false, buf: Vec::new(), last: (0, 0) })
         }
     }
 
@@ -457,21 +517,24 @@ impl Player {
         unsafe { ffi::mpv_set_property_string(self.h, k.as_ptr(), v.as_ptr()) };
     }
 
-    fn events(&mut self, out: &Shared) {
+    /// Passes on what happened. `false` once libmpv has shut down.
+    fn events(&mut self, out: &Shared) -> bool {
         loop {
             // SAFETY: the event is valid until the next wait_event call.
             let ev = unsafe { &*ffi::mpv_wait_event(self.h, 0.0) };
             match ev.event_id {
                 ffi::mpv_event_id_MPV_EVENT_NONE => break,
-                ffi::mpv_event_id_MPV_EVENT_SHUTDOWN => break,
+                ffi::mpv_event_id_MPV_EVENT_SHUTDOWN => return false,
                 ffi::mpv_event_id_MPV_EVENT_START_FILE => {
                     self.retried = false;
+                    self.file_open = true;
                     let _ = out.out.send(Out::Event(Event::Started));
                 }
                 ffi::mpv_event_id_MPV_EVENT_FILE_LOADED => {
                     let _ = out.out.send(Out::Event(Event::Loaded));
                 }
                 ffi::mpv_event_id_MPV_EVENT_END_FILE => {
+                    self.file_open = false;
                     // SAFETY: END_FILE events carry an mpv_event_end_file.
                     let end = unsafe { &*(ev.data as *const ffi::mpv_event_end_file) };
                     if let Some(e) = end_event(end.reason, || error_text(end.error)) {
@@ -485,8 +548,8 @@ impl Player {
                     let value = unsafe { read_value(p) };
                     if name == "hwdec-current" {
                         let now = value.as_str().unwrap_or("");
-                        // Only once the file is playing does "no" mean the card was refused.
-                        if let Some(next) = hwdec_next(self.gpu, now, self.retried) {
+                        // Only while a file is open does "no" mean the card was refused.
+                        if let Some(next) = hwdec_next(self.gpu && self.file_open, now, self.retried) {
                             if next == "auto-copy-safe" {
                                 self.retried = true;
                             }
@@ -501,26 +564,43 @@ impl Player {
                 _ => {}
             }
         }
+        true
     }
 
     /// Draw the newest frame when libmpv has one, or the old one again when
     /// the box changed size.
-    fn draw(&mut self, out: &Shared, force: bool) {
+    fn draw(&mut self, out: &Shared) {
         // SAFETY: render context alive.
         let flags = unsafe { ffi::mpv_render_context_update(self.rc) };
-        let (bw, bh) = unpack_size(out.size.load(Ordering::Relaxed));
-        if bw == 0 || bh == 0 {
-            return;
-        }
-        let size = render_size(bw, bh);
         let fresh = flags & ffi::mpv_render_update_flag_MPV_RENDER_UPDATE_FRAME as u64 != 0;
-        if !(fresh || (force && size != self.last)) {
+        let (bw, bh) = unpack_size(out.size.load(Ordering::Relaxed));
+        let hidden = bw == 0 || bh == 0;
+        let size = if hidden { self.last } else { render_size(bw, bh) };
+        let full = out.pending.load(Ordering::Relaxed) >= MAX_PENDING_FRAMES;
+        match draw_plan(fresh, self.owed, size != self.last, hidden, full) {
+            Draw::Nothing => {}
+            Draw::Skip => self.skip(),
+            Draw::Picture => self.picture(size, out),
+        }
+    }
+
+    fn skip(&mut self) {
+        let mut yes: c_int = 1;
+        let mut params = [
+            ffi::mpv_render_param { type_: ffi::mpv_render_param_type_MPV_RENDER_PARAM_SKIP_RENDERING, data: &mut yes as *mut c_int as *mut c_void },
+            ffi::mpv_render_param { type_: ffi::mpv_render_param_type_MPV_RENDER_PARAM_INVALID, data: std::ptr::null_mut() },
+        ];
+        // SAFETY: with skipping set libmpv reads no target; `yes` outlives the call.
+        unsafe { ffi::mpv_render_context_render(self.rc, params.as_mut_ptr()) };
+        self.owed = true;
+    }
+
+    fn picture(&mut self, size: (u32, u32), out: &Shared) {
+        let (w, h) = size;
+        // Nothing has been shown yet, so there is no size to draw an owed picture at.
+        if w == 0 || h == 0 {
             return;
         }
-        if out.pending.load(Ordering::Relaxed) >= MAX_PENDING_FRAMES {
-            return; // the window is behind: this picture is skipped
-        }
-        let (w, h) = size;
         self.buf.resize(w as usize * h as usize * 4, 0);
         let mut dims = [w as c_int, h as c_int];
         let mut stride: usize = w as usize * 4;
@@ -539,9 +619,9 @@ impl Player {
         }
         make_opaque(&mut self.buf);
         self.last = size;
-        out.pending.fetch_add(1, Ordering::Relaxed);
+        self.owed = false;
         let handle = cosmic::widget::image::Handle::from_rgba(w, h, self.buf.clone());
-        let _ = out.out.send(Out::Frame(handle));
+        let _ = out.out.send(Out::Frame(handle, Ticket::take(&out.pending)));
     }
 }
 
@@ -574,7 +654,9 @@ unsafe fn read_value(p: &ffi::mpv_event_property) -> Value {
     }
 }
 
-fn run(rx: std_mpsc::Receiver<Msg>, wake: *mut c_void, gpu: bool, out: Shared) {
+/// The engine thread: starts libmpv, says it is ready, then serves it until
+/// told to quit or libmpv shuts down by itself.
+fn run(rx: std_mpsc::Receiver<Msg>, wake: *mut c_void, gpu: bool, engine: Engine, out: Shared) {
     let mut player = match Player::start(gpu, wake) {
         Ok(p) => p,
         Err(why) => {
@@ -582,17 +664,32 @@ fn run(rx: std_mpsc::Receiver<Msg>, wake: *mut c_void, gpu: bool, out: Shared) {
             return;
         }
     };
+    let _ = out.out.send(Out::Event(Event::Ready(engine)));
     loop {
-        let msg = rx.recv_timeout(Duration::from_millis(100));
-        match msg {
+        match rx.recv_timeout(Duration::from_millis(100)) {
             Ok(Msg::Quit) | Err(std_mpsc::RecvTimeoutError::Disconnected) => break,
             Ok(Msg::Cmd(args, id)) => player.command(&args, id, &out),
-            Ok(Msg::Wake) => player.events(&out),
+            Ok(Msg::Wake) => {
+                if !player.events(&out) {
+                    let _ = out.out.send(Out::Unavailable("The video engine stopped.".into()));
+                    break;
+                }
+            }
             // A timeout is the moment to notice the box changed size.
             Err(std_mpsc::RecvTimeoutError::Timeout) => {}
         }
         // A new frame, or the same one again when the box changed size.
-        player.draw(&out, true);
+        player.draw(&out);
+    }
+}
+
+/// Tells the engine thread to stop when the subscription is dropped. libmpv's
+/// callbacks hold a sender of their own, so the channel never closes by itself.
+struct QuitOnDrop(std_mpsc::Sender<Msg>);
+
+impl Drop for QuitOnDrop {
+    fn drop(&mut self) {
+        let _ = self.0.send(Msg::Quit);
     }
 }
 
@@ -614,53 +711,45 @@ pub fn subscription(gpu: bool, size: Arc<AtomicU64>) -> Subscription<Out> {
         stream::channel(16, move |mut sink: futures::channel::mpsc::Sender<Out>| async move {
             use futures::SinkExt;
             let (out_tx, mut out_rx) = mpsc::unbounded_channel::<Out>();
-            let pending = Arc::new(AtomicUsize::new(0));
             let (tx, rx) = std_mpsc::channel::<Msg>();
-            // Leaked for libmpv's callbacks, freed after the thread has destroyed libmpv.
-            let wake = Box::into_raw(Box::new(tx.clone()));
-            let wake_addr = wake as usize;
-            let shared = Shared { out: out_tx, pending: pending.clone(), size };
+            let (engine, mut cmds) = Engine::channel();
+            let shared = Shared { out: out_tx, pending: Arc::new(AtomicUsize::new(0)), size };
+            let wake = Box::new(tx.clone());
             let thread = std::thread::Builder::new().name("lapin-video".into()).spawn(move || {
-                run(rx, wake_addr as *mut c_void, gpu, shared);
-                // SAFETY: libmpv is gone, nothing calls the callbacks any more.
-                drop(unsafe { Box::from_raw(wake_addr as *mut std_mpsc::Sender<Msg>) });
+                // libmpv's callbacks point into `wake`; `run` destroys libmpv before returning.
+                let pointer = &*wake as *const std_mpsc::Sender<Msg> as *mut c_void;
+                run(rx, pointer, gpu, engine, shared);
+                drop(wake);
             });
             if let Err(e) = thread {
                 let _ = sink.send(Out::Unavailable(format!("The video engine could not start ({e})."))).await;
                 std::future::pending::<()>().await;
                 return;
             }
-            let (engine, mut cmds) = Engine::channel();
-            let _ = sink.send(Out::Event(Event::Ready(engine))).await;
-            let mut newest: Option<Out> = None;
+            let quit = QuitOnDrop(tx);
+            let mut commands_open = true;
             loop {
                 tokio::select! {
-                    cmd = cmds.recv() => match cmd {
-                        Some((args, id)) => { let _ = tx.send(Msg::Cmd(args, id)); }
-                        None => break,
+                    cmd = cmds.recv(), if commands_open => match cmd {
+                        Some((args, id)) => { let _ = quit.0.send(Msg::Cmd(args, id)); }
+                        // Nobody can command it any more; keep reading what it still says.
+                        None => {
+                            commands_open = false;
+                            let _ = quit.0.send(Msg::Quit);
+                        }
                     },
                     item = out_rx.recv() => {
                         let Some(item) = item else { break };
-                        // Only the newest picture matters; events keep their order.
                         let mut batch = vec![item];
                         while let Ok(more) = out_rx.try_recv() { batch.push(more); }
-                        for it in batch {
-                            match it {
-                                Out::Frame(_) => {
-                                    if newest.is_some() { pending.fetch_sub(1, Ordering::Relaxed); }
-                                    newest = Some(it);
-                                }
-                                other => { let _ = sink.send(other).await; }
-                            }
-                        }
-                        if let Some(frame) = newest.take() {
-                            pending.fetch_sub(1, Ordering::Relaxed);
-                            let _ = sink.send(frame).await;
+                        for it in coalesce(batch) {
+                            let _ = sink.send(it).await;
                         }
                     }
                 }
             }
-            let _ = tx.send(Msg::Quit);
+            // The thread has ended: retire the command route.
+            drop(cmds);
             std::future::pending::<()>().await;
         })
     })
@@ -691,6 +780,32 @@ mod tests {
         assert_eq!(hwdec_next(true, "vaapi-copy", false), None);
         assert_eq!(hwdec_next(true, "no", false).as_deref(), Some("auto-copy-safe"));
         assert_eq!(hwdec_next(true, "no", true), None);
+        // Empty means nothing is decided yet, so it is not a refusal.
+        assert_eq!(hwdec_next(true, "", false), None);
+    }
+
+    #[test]
+    fn a_picture_is_taken_even_when_it_cannot_be_shown() {
+        assert_eq!(draw_plan(true, false, false, true, false), Draw::Skip);
+        assert_eq!(draw_plan(true, false, false, false, true), Draw::Skip);
+        assert_eq!(draw_plan(false, true, true, false, true), Draw::Nothing);
+        assert_eq!(draw_plan(false, true, false, false, false), Draw::Picture);
+        assert_eq!(draw_plan(false, false, true, false, false), Draw::Picture);
+        assert_eq!(draw_plan(false, false, false, false, false), Draw::Nothing);
+    }
+
+    #[test]
+    fn a_batch_keeps_the_newest_picture_before_what_followed_it() {
+        let pending = Arc::new(AtomicUsize::new(0));
+        let frame = |n: u32| Out::Frame(cosmic::widget::image::Handle::from_rgba(n, 1, vec![0; n as usize * 4]), Ticket::take(&pending));
+        let batch = vec![frame(1), frame(2), Out::Event(Event::Loaded), frame(3)];
+        assert_eq!(pending.load(Ordering::Relaxed), 3);
+        let kept = coalesce(batch);
+        assert!(matches!(kept.as_slice(), [Out::Frame(..), Out::Event(Event::Loaded), Out::Frame(..)]));
+        // The replaced picture gave its place back; the kept ones hold theirs until dropped.
+        assert_eq!(pending.load(Ordering::Relaxed), 2);
+        drop(kept);
+        assert_eq!(pending.load(Ordering::Relaxed), 0);
     }
 
     #[test]

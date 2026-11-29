@@ -82,6 +82,8 @@ pub struct Engine {
 
 /// `request_id` of seeks, so a refused seek (a stream that cannot seek) is told apart.
 pub const SEEK_ID: u64 = 9001;
+/// `request_id` of adding a subtitle file, so a file that cannot be read is reported.
+pub const SUB_ID: u64 = 9002;
 
 impl Engine {
     /// A handle plus the receiving end, for an engine that is not the mpv process (the embedded video one).
@@ -112,6 +114,10 @@ impl Engine {
     }
     pub fn toggle(&self, name: &str) {
         self.command(vec![json!("cycle"), json!(name)]);
+    }
+    /// Add a subtitle file to what is playing and show it.
+    pub fn add_subtitle(&self, path: &str) {
+        self.command_with_id(vec![json!("sub-add"), json!(path), json!("select")], SUB_ID);
     }
     pub fn frame_step(&self) {
         self.command(vec![json!("frame-step")]);

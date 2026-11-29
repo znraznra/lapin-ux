@@ -23,6 +23,7 @@ use serde_json::json;
 use library::{Kind, Station, Track};
 
 const APP_ID: &str = "dev.lapinux.MediaPlayer";
+const STALE_SUBTITLE: &str = "Another file started playing, so that subtitle file was not added.";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Section {
@@ -155,7 +156,8 @@ enum Ask {
     ImportStations,
     ExportStations,
     LibraryFolder,
-    Subtitles,
+    /// A subtitle file, for the playback it was asked during.
+    Subtitles(u64),
 }
 
 impl Ask {
@@ -167,7 +169,7 @@ impl Ask {
             Ask::ImportStations => "Stations file (.m3u or .json)",
             Ask::ExportStations => "Save stations as (.json or .m3u)",
             Ask::LibraryFolder => "Folder to add to the library",
-            Ask::Subtitles => "Subtitle file (.srt, .ass, .vtt, .sub)",
+            Ask::Subtitles(_) => "Subtitle file (.srt, .ass, .vtt, .sub)",
         }
     }
 }
@@ -358,7 +360,7 @@ enum Message {
     Rescan,
     ResetPlays,
     /// A file dialog answered: the job, and the chosen path or why it could not open.
-    Picked(pick::Job, pick::Picked),
+    Picked(pick::Job, u64, pick::Picked),
     AskInput(String),
     AskSubmit,
     AskCancel,
@@ -415,6 +417,10 @@ struct App {
     muted: bool,
     drag: Option<f32>,
     ask: Option<(Ask, String)>,
+    /// Counts what has been played, so a late subtitle choice is not given to another video.
+    playback: u64,
+    /// Why videos open in their own window. Kept apart from the notices about single files.
+    fallback: Option<String>,
     /// Name, address, genre of the station being added.
     new_station: Option<(String, String, String)>,
     about: bool,
@@ -525,17 +531,20 @@ impl App {
             if let Some(other) = if use_video { &self.engine } else { &self.video } {
                 other.stop();
             }
+            if use_video {
+                // wherever the video was started from, show where its picture is
+                self.section = Section::Videos;
+            }
             self.video_on = use_video;
             self.frame = None;
             self.clear_media();
         }
+        self.playback += 1;
         self.index = Some(i);
         // A station keeps its star and stream title whichever way it was reached
         // (queue, next, previous); anything else is not a station.
         self.station = if item.stream { self.stations.iter().position(|s| s.url == item.target) } else { None };
-        if !self.video_failed {
-            self.notice = None;
-        }
+        self.notice = None;
         self.now = Now { title: item.title.clone(), artist: item.artist.clone(), ..Default::default() };
         self.confirmed_pos = 0.0;
         self.awaiting_start = true;
@@ -555,13 +564,32 @@ impl App {
         self.queue = items;
         self.fail_streak = 0;
         self.play_index(at);
+        if self.video_on {
+            self.section = Section::Videos;
+        }
+    }
+
+    /// Nothing is playing any more: the picture goes and Videos shows the library again.
+    fn finish_playback(&mut self) {
+        self.playback += 1;
+        self.index = None;
+        self.now = Now::default();
+        self.video_on = false;
+        self.frame = None;
+        self.clear_media();
     }
 
     /// Move to another item. `ended` means the current one finished by itself;
     /// `failed` that it could not be played, which never repeats it.
     fn step(&mut self, forward: bool, ended: bool, failed: bool) {
         let n = self.queue.len();
-        let Some(i) = self.index else { return };
+        let Some(i) = self.index else {
+            // the queue was cleared while this was playing
+            if ended {
+                self.finish_playback();
+            }
+            return;
+        };
         if n == 0 {
             return;
         }
@@ -569,8 +597,7 @@ impl App {
             self.fail_streak += 1;
             if self.fail_streak >= n {
                 // every item failed in a row: stop, and leave the notice up
-                self.index = None;
-                self.now = Now::default();
+                self.finish_playback();
                 return;
             }
         }
@@ -601,10 +628,7 @@ impl App {
                     self.notice = keep; // play_index clears it, the error should stay readable
                 }
             }
-            None => {
-                self.index = None;
-                self.now = Now::default();
-            }
+            None => self.finish_playback(),
         }
     }
 
@@ -613,6 +637,7 @@ impl App {
         match e {
             E::Ready(eng) => {
                 eng.set("volume", json!(self.volume));
+                eng.set("mute", json!(self.muted));
                 // The saved output is applied only once mpv lists it (E::Devices);
                 // if it is gone, mpv keeps its automatic choice.
                 self.pending_device = std::fs::read_to_string(device_path()).ok().map(|d| d.trim().to_string()).filter(|d| !d.is_empty() && d != "auto");
@@ -644,6 +669,8 @@ impl App {
                 if id == engine::SEEK_ID {
                     self.now.pos = self.confirmed_pos;
                     self.notice = Some(format!("The player did not accept that jump ({why})."));
+                } else if id == engine::SUB_ID {
+                    self.notice = Some(format!("That subtitle file could not be loaded ({why})."));
                 }
             }
             E::Duration(d) => self.now.dur = d,
@@ -653,9 +680,10 @@ impl App {
             E::Devices(d) => {
                 if let Some(want) = self.pending_device.take() {
                     if d.iter().any(|(n, _)| *n == want) {
-                        if let Some(eng) = &self.engine {
+                        for eng in [&self.engine, &self.video].into_iter().flatten() {
                             eng.set("audio-device", json!(want));
                         }
+                        self.device = want;
                     }
                 }
                 self.devices = d;
@@ -738,6 +766,7 @@ impl App {
                 }
                 self.video = Some(eng);
                 self.video_failed = false;
+                self.fallback = None;
                 self.start_queue();
             }
             video::Out::Event(E::Failed(why)) => self.video_gone(&why),
@@ -747,7 +776,7 @@ impl App {
                     self.engine_event(e);
                 }
             }
-            video::Out::Frame(h) => {
+            video::Out::Frame(h, _ticket) => {
                 if self.video_on {
                     self.frame = Some(h);
                 }
@@ -760,13 +789,9 @@ impl App {
         self.video = None;
         self.video_failed = true;
         if self.video_on {
-            self.video_on = false;
-            self.frame = None;
-            self.clear_media();
-            self.index = None;
-            self.now = Now::default();
+            self.finish_playback();
         }
-        self.notice = Some(format!("Video cannot be shown inside this window ({why}). Videos open in their own window instead."));
+        self.fallback = Some(format!("Video cannot be shown inside this window ({why}). Videos open in their own window instead."));
         self.start_queue();
     }
 
@@ -793,7 +818,8 @@ impl App {
         match a {
             Action::Prompt(k) => self.ask = Some((k, String::new())),
             Action::Pick(job) => {
-                return Task::future(async move { cosmic::Action::App(Message::Picked(job, pick::pick(job).await)) });
+                let playback = self.playback;
+                return Task::future(async move { cosmic::Action::App(Message::Picked(job, playback, pick::pick(job).await)) });
             }
             Action::Quit => {
                 return cosmic::iced::exit();
@@ -815,12 +841,8 @@ impl App {
             Action::Stop => {
                 send(&|e| e.stop());
                 self.awaiting_start = false;
-                self.index = None;
                 self.station = None;
-                self.now = Now::default();
-                self.frame = None;
-                self.clear_media();
-                return self.set_fullscreen(false);
+                self.finish_playback();
             }
             Action::Next => {
                 self.fail_streak = 0;
@@ -862,7 +884,13 @@ impl App {
             Action::FrameStep => send(&|e| e.frame_step()),
             Action::VolUp => self.set_volume((self.volume + 5.0).min(130.0)),
             Action::VolDown => self.set_volume((self.volume - 5.0).max(0.0)),
-            Action::Mute => send(&|e| e.toggle("mute")),
+            Action::Mute => {
+                // both engines, so what is muted stays muted when playback moves between them
+                self.muted = !self.muted;
+                for e in [&self.engine, &self.video].into_iter().flatten() {
+                    e.set("mute", json!(self.muted));
+                }
+            }
             Action::ClearQueue => {
                 self.queue.clear();
                 self.index = None;
@@ -879,6 +907,11 @@ impl App {
     }
 
     /// The playlist that opens beside the video list while a video plays.
+    /// The lines shown under the transport bar.
+    fn messages(&self) -> impl Iterator<Item = &String> {
+        self.problem.as_ref().or(self.notice.as_ref()).into_iter().chain(self.fallback.as_ref())
+    }
+
     fn inline_queue(&self) -> bool {
         self.section == Section::Videos && self.now.has_video && !self.show_queue && !self.hide_video_queue && !self.queue.is_empty()
     }
@@ -954,8 +987,14 @@ impl App {
         }
     }
 
-    fn picked(&mut self, job: pick::Job, r: pick::Picked) {
+    fn picked(&mut self, job: pick::Job, playback: u64, r: pick::Picked) {
         use pick::Job;
+        if matches!(job, Job::Subtitles) && playback != self.playback {
+            if !matches!(r, Ok(None)) {
+                self.notice = Some(STALE_SUBTITLE.into());
+            }
+            return;
+        }
         let kind = match job {
             Job::LibraryFolder => {
                 match r {
@@ -974,7 +1013,7 @@ impl App {
             Job::Stations => Ask::ImportStations,
             Job::SavePlaylist => Ask::ExportPlaylist,
             Job::SaveStations => Ask::ExportStations,
-            Job::Subtitles => Ask::Subtitles,
+            Job::Subtitles => Ask::Subtitles(playback),
         };
         match r {
             Ok(Some(path)) => self.apply_ask(kind, path),
@@ -987,7 +1026,6 @@ impl App {
         }
     }
 
-    /// mpv keeps delays and subtitle size from one file to the next; each new file starts from the defaults.
     fn clear_media(&mut self) {
         self.media_tracks.clear();
         self.chapters.clear();
@@ -997,6 +1035,7 @@ impl App {
         self.bar_menu = None;
     }
 
+    /// mpv keeps delays and subtitle size from one file to the next; each new file starts from the defaults.
     fn reset_tune(&mut self) {
         if let Some(e) = self.video.clone() {
             if self.aspect != 0 {
@@ -1035,8 +1074,9 @@ impl App {
         let path = expand_tilde(&open_target(&value));
         match kind {
             Ask::LibraryFolder => self.add_library_folder(&path.to_string_lossy()),
-            Ask::Subtitles => match (&self.video, path.is_file()) {
-                (Some(e), true) => e.command(vec![json!("sub-add"), json!(path.to_string_lossy()), json!("select")]),
+            Ask::Subtitles(playback) if playback != self.playback => self.notice = Some(STALE_SUBTITLE.into()),
+            Ask::Subtitles(_) => match (&self.video, path.is_file()) {
+                (Some(e), true) => e.add_subtitle(&path.to_string_lossy()),
                 (_, false) => self.notice = Some("That subtitle file was not found.".into()),
                 _ => {}
             },
@@ -1545,7 +1585,7 @@ impl App {
                                 .push(button::icon(icon::from_name("go-previous-symbolic")).name("Back one frame").on_press(Message::FrameStep(false)))
                                 .push(button::icon(icon::from_name("go-next-symbolic")).name("Forward one frame").on_press(Message::FrameStep(true))),
                         );
-                    menu = menu.push(text::caption("Press a value to reset it."));
+                    menu = menu.push(text::caption("Press a delay, size or position value to reset it."));
                     overlay = overlay.push(float_right(container(menu).padding(8).width(Length::Fixed(460.0)).class(theme::Container::Background).into()));
                 }
                 Some(BarMenu::Speed) => {
@@ -1816,14 +1856,10 @@ impl App {
                 // the video engine restarts with the new choice, so stop what it was playing
                 self.video = None;
                 self.video_failed = false;
+                self.fallback = None;
                 if self.video_on {
-                    self.video_on = false;
-                    self.frame = None;
-                    self.clear_media();
-                    self.index = None;
-                    self.now = Now::default();
+                    self.finish_playback();
                     self.notice = Some("Video stopped to apply the graphics card setting.".to_string());
-                    return self.set_fullscreen(false);
                 }
             }
             Message::Toggle(sw) => {
@@ -1858,8 +1894,8 @@ impl App {
                     *v = s;
                 }
             }
-            Message::Picked(job, r) => {
-                self.picked(job, r);
+            Message::Picked(job, playback, r) => {
+                self.picked(job, playback, r);
                 if std::mem::take(&mut self.scan_wanted) {
                     return self.start_scan();
                 }
@@ -1982,6 +2018,8 @@ impl cosmic::Application for App {
             muted: false,
             drag: None,
             ask: None,
+            playback: 0,
+            fallback: None,
             new_station: None,
             about: false,
             start,
@@ -2058,19 +2096,28 @@ impl cosmic::Application for App {
     }
 
     fn update(&mut self, message: Message) -> Task<Message> {
-        let task = self.handle(message);
+        let mut task = self.handle(message);
+        // full screen is only for the picture, and a typed prompt needs the window
+        if self.fullscreen && (!self.video_on || self.ask.is_some()) {
+            task = Task::batch([task, self.set_fullscreen(false)]);
+        }
         mpris::publish(self.mpris_state());
         task
     }
 
     fn view(&self) -> Element<'_, Message> {
         if self.fullscreen && self.video_on {
-            return container(lapin_ux_ui::a11y::group("Video", self.video_page())).width(Length::Fill).height(Length::Fill).into();
+            let mut page = column::with_capacity(2);
+            if let Some(msg) = &self.notice {
+                page = page.push(container(text::body(msg.clone())).padding([4, 16]));
+            }
+            page = page.push(self.video_page());
+            return container(lapin_ux_ui::a11y::group("Video", page)).width(Length::Fill).height(Length::Fill).into();
         }
         if self.mini {
             let back = button::standard("Full player").on_press(Message::Do(Action::ToggleMini));
-            let mut page = column::with_capacity(3).push(self.transport());
-            if let Some(msg) = self.problem.as_ref().or(self.notice.as_ref()) {
+            let mut page = column::with_capacity(4).push(self.transport());
+            for msg in self.messages() {
                 page = page.push(container(text::body(msg.clone())).padding([4, 16]));
             }
             return container(lapin_ux_ui::a11y::group("Mini player", page.push(container(back).padding([0, 16, 6, 16])))).width(Length::Fill).height(Length::Fill).into();
@@ -2110,8 +2157,8 @@ impl cosmic::Application for App {
         if self.show_devices {
             main = main.push(self.device_panel());
         }
-        let mut page = column::with_capacity(6).push(self.menu_bar()).push(self.transport());
-        if let Some(msg) = self.problem.as_ref().or(self.notice.as_ref()) {
+        let mut page = column::with_capacity(7).push(self.menu_bar()).push(self.transport());
+        for msg in self.messages() {
             page = page.push(container(text::body(msg.clone())).padding([4, 16]));
         }
         if let Some((kind, value)) = &self.ask {
