@@ -148,15 +148,24 @@ use it for one test.
   Lapin's, and the other desktops get the restore point or their default.
 - **A swap that fails or stops costs neither desktop its values** (#223).
   A saved copy is replaced only once its new one is complete, and a setting
-  that can't be saved isn't swapped. An unfinished swap is listed in
-  `lapin-entering` (an entry that stopped half way) or `lapin-unresolved`
-  (still to be handed back) and tried again at the next `enter` or `leave`.
-  A value already stored as Lapin UX's isn't stored a second time, so a retry
-  never saves another desktop's value as Lapin's. A retry that finds a setting
-  changed since (set to something that matches neither saved copy nor the
-  default) leaves it in place and sets the other desktops' earlier copy aside
-  in `kept-copies/`. If an uninstall can't hand everything back, or
-  copies were set aside, the saved copies move to
+  that can't be saved isn't swapped (that includes the GTK ones when `dconf`
+  is missing, and a theme folder that can't be read). If a half-written copy
+  from earlier can't be cleared, nothing is replaced. An unfinished swap is
+  listed in `lapin-entering` (an entry that stopped half way) or
+  `lapin-unresolved` (still to be handed back) and tried again at the next
+  `enter` or `leave`. `leave` lists and stores all of Lapin UX's choices
+  before it hands anything back, and a value already stored as Lapin UX's
+  isn't stored a second time, so a retry never saves another desktop's value
+  as Lapin's. A retry that finds a setting changed since (set to something
+  that matches neither saved copy nor the default) leaves it in place and
+  sets the other desktops' earlier copy aside in `kept-copies/`, and does the
+  same for a default-apps list that was removed in the meantime. When the
+  default apps list is a link that was pointed elsewhere during the session,
+  the file it led to at sign-in is the one handed back and the new one is left
+  alone. A link replaced by a plain file gets the old file handed back too, if
+  that file still holds Lapin's copy. If an uninstall can't hand everything
+  back (the pointer included),
+  or copies were set aside, the saved copies move to
   `~/.local/state/lapin-ux-kept-<timestamp>` and the uninstall carries on.
 - **Lapin's versions of COSMIC parts only look like Lapin inside Lapin UX.**
   The volume/brightness pop-ups and admin prompt (cosmic-osd fork), the

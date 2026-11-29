@@ -728,11 +728,14 @@ chmod +x "$HOME/no-defaults/mv" "$HOME/no-unmark/rm"
 
 # 1. mimeapps.list links into a folder that isn't there.
 fresh
+mkdir -p "$(dirname "$IN")"; defaults cosmic-files "$IN"   # a choice waiting to be put in place
 ln -s defaults/mimeapps.list "$M"
 bash "$U" --snapshot; bash "$DS" enter > "$HOME/x1.txt" 2>&1
 check "a link into a missing folder: kept through enter" "[ -L \"$M\" ] && [ \"\$(readlink \"$M\")\" = defaults/mimeapps.list ]"
+check "a link into a missing folder: skipped for the session" "grep -qx 'mimeapps default' \"$STATEDIR/lapin-skipped\""
 bash "$DS" leave >> "$HOME/x1.txt" 2>&1
 check "a link into a missing folder: kept through leave" "[ -L \"$M\" ] && [ \"\$(readlink \"$M\")\" = defaults/mimeapps.list ] && [ ! -e \"$HOME/.config/defaults\" ]"
+check "a link into a missing folder: Lapin UX's choice stays stored" "grep -q cosmic-files \"$IN\""
 
 # 2. A stopped entry, the live file matches neither copy, and no backup can be made.
 fresh
@@ -766,21 +769,22 @@ broken_enter() {
   PATH="$HOME/no-theme:$PATH" bash "$DS" enter > "$HOME/x4.txt" 2>&1
 }
 broken_enter
-check "a theme folder stuck on enter: listed for hand-back" "[ ! -e \"$THEME\" ] && grep -qx 'R cosmicdir $TNAME' \"$LEDGER\""
-check "a theme folder stuck on enter: both copies are whole" "grep -q '(0, 8)' \"$TOUT/v1/gaps\" && grep -q '(0, 4)' \"$TIN/v1/gaps\""
+check "a theme folder stuck on enter: listed for hand-back" "[ ! -e \"$THEME\" ] && grep -qx 'C cosmicdir $TNAME' \"$LEDGER\""
+check "a theme folder stuck on enter: both copies are whole" "grep -q '(0, 8)' \"$TOUT/v1/gaps\" && grep -qx 3 \"$TOUT/v1/active_hint\" && grep -q '(0, 4)' \"$TIN/v1/gaps\" && grep -qx 0 \"$TIN/v1/active_hint\""
 bash "$DS" leave >> "$HOME/x4.txt" 2>&1
 check "a theme folder stuck on enter: leave brings it back" "grep -q '(0, 8)' \"$THEME/v1/gaps\" && grep -q '(0, 4)' \"$TIN/v1/gaps\" && [ ! -e \"$LEDGER\" ]"
 broken_enter
 PATH="$HOME/no-theme:$PATH" bash "$U" --settings-only --yes > "$HOME/x4u.txt" 2>&1
-check "uninstall that can't hand it back: the saved copies are kept" "grep -q '(0, 8)' \"$STATEDIR\"-kept-*/other-desktops/cosmicdir/$TNAME/v1/gaps && grep -q '(0, 4)' \"$STATEDIR\"-kept-*/lapin-desktop/cosmicdir/$TNAME/v1/gaps"
+check "uninstall that can't hand it back: the saved copies are kept" "grep -q '(0, 8)' \"$STATEDIR\"-kept-*/other-desktops/cosmicdir/$TNAME/v1/gaps && grep -qx 3 \"$STATEDIR\"-kept-*/other-desktops/cosmicdir/$TNAME/v1/active_hint && grep -q '(0, 4)' \"$STATEDIR\"-kept-*/lapin-desktop/cosmicdir/$TNAME/v1/gaps && grep -qx 0 \"$STATEDIR\"-kept-*/lapin-desktop/cosmicdir/$TNAME/v1/active_hint"
 
 # 5. The hand-back fails at leave: the retry must not save the live folder again.
 entered
+theme '(0, 6)' 1   # changed during this session
 PATH="$HOME/no-theme:$PATH" bash "$DS" leave > "$HOME/x5.txt" 2>&1
-check "a failed hand-back: Lapin UX's theme is stored, the item listed" "grep -q '(0, 4)' \"$TIN/v1/gaps\" && grep -qx 'R cosmicdir $TNAME' \"$LEDGER\" && [ ! -e \"$THEME\" ]"
+check "a failed hand-back: Lapin UX's theme is stored, the item listed" "grep -q '(0, 6)' \"$TIN/v1/gaps\" && grep -qx 'R cosmicdir $TNAME' \"$LEDGER\" && [ ! -e \"$THEME\" ]"
 bash "$DS" leave >> "$HOME/x5.txt" 2>&1
 check "the retry: hands the other desktop's theme back" "grep -q '(0, 8)' \"$THEME/v1/gaps\" && [ ! -e \"$LEDGER\" ]"
-check "the retry: Lapin UX's theme is not saved over" "grep -q '(0, 4)' \"$TIN/v1/gaps\" && [ ! -e \"$TIN.absent\" ]"
+check "the retry: Lapin UX's theme is not saved over" "grep -q '(0, 6)' \"$TIN/v1/gaps\" && [ ! -e \"$TIN.absent\" ]"
 
 # 6. Two settings fail to hand back, then the next enter can't finish them either.
 entered
@@ -796,7 +800,8 @@ check "the leave after: Lapin UX's choices survive" "grep -q cosmic-files \"$IN\
 # 7. The hand-back list stops being writable part way through a leave.
 entered
 PATH="$HOME/no-record:$PATH" bash "$DS" leave > "$HOME/x7.txt" 2>&1
-check "an unwritable list: later settings wait, still listed" "grep -q cosmic-files \"$M\" && grep -q ' mimeapps default\$' \"$LEDGER\""
+check "an unwritable list: the settings are still handed back" "grep -q '(0, 8)' \"$THEME/v1/gaps\" && grep -q nautilus \"$M\" && [ -d \"$LEDGER.new\" ]"
+check "an unwritable list: still listed, Lapin UX's choice stored" "grep -q ' mimeapps default\$' \"$LEDGER\" && grep -q cosmic-files \"$IN\""
 rmdir "$LEDGER.new"
 bash "$DS" leave >> "$HOME/x7.txt" 2>&1
 check "the next leave: finishes what was left" "grep -q nautilus \"$M\" && grep -q '(0, 8)' \"$THEME/v1/gaps\" && [ ! -e \"$LEDGER\" ]"
@@ -820,7 +825,9 @@ check "a copy left aside: it is used again" "grep -q nautilus \"$OUT\" && grep -
 fresh
 K="$HOME/.config/cosmic/com.system76.CosmicTk/v1"
 mkdir -p "$K"; echo '"Adwaita"' > "$K/real_icons"; ln -s real_icons "$K/icon_theme"
-bash "$DS" enter > "$HOME/x10.txt" 2>&1; bash "$DS" leave >> "$HOME/x10.txt" 2>&1
+bash "$DS" enter > "$HOME/x10.txt" 2>&1
+check "a relative linked setting: skipped for the session" "grep -qx 'cosmic com.system76.CosmicTk/icon_theme' \"$STATEDIR/lapin-skipped\""
+bash "$DS" leave >> "$HOME/x10.txt" 2>&1
 check "a relative linked setting: left as it is" "[ -L \"$K/icon_theme\" ] && grep -q Adwaita \"$K/icon_theme\""
 
 # 11. The session marker can't be removed at leave.
@@ -828,7 +835,7 @@ entered
 PATH="$HOME/no-unmark:$PATH" bash "$DS" leave > "$HOME/x11.txt" 2>&1
 check "a stuck session marker: nothing is handed back yet" "grep -q cosmic-files \"$M\" && grep -q '(0, 4)' \"$THEME/v1/gaps\" && [ -e \"$STATEDIR/lapin-active\" ]"
 bash "$DS" leave >> "$HOME/x11.txt" 2>&1
-check "the next leave: hands the other desktop's settings back" "grep -q nautilus \"$M\" && grep -q '(0, 8)' \"$THEME/v1/gaps\" && [ ! -e \"$LEDGER\" ]"
+check "the next leave: hands the other desktop's settings back" "grep -q nautilus \"$M\" && grep -q '(0, 8)' \"$THEME/v1/gaps\" && [ ! -e \"$LEDGER\" ] && [ ! -e \"$STATEDIR/lapin-active\" ]"
 check "the next leave: Lapin UX's choices are not saved over" "grep -q cosmic-files \"$IN\" && grep -q '(0, 4)' \"$TIN/v1/gaps\""
 
 # 12. One setting stays unfinished through an enter, then another fails at leave.
@@ -836,13 +843,96 @@ entered
 PATH="$HOME/no-defaults:$PATH" bash "$DS" leave > "$HOME/x12.txt" 2>&1
 PATH="$HOME/no-defaults:$PATH" bash "$DS" enter >> "$HOME/x12.txt" 2>&1
 check "unfinished through an enter: only the default apps stay listed" "grep -q ' mimeapps default\$' \"$LEDGER\" && ! grep -q ' cosmicdir $TNAME\$' \"$LEDGER\" && grep -q '(0, 4)' \"$THEME/v1/gaps\""
+defaults cosmic-files-edited   # changed while it was still listed
 PATH="$HOME/no-both:$PATH" bash "$DS" leave >> "$HOME/x12.txt" 2>&1
+check "unfinished through an enter: a new Lapin UX choice is saved at leave" "grep -q cosmic-files-edited \"$IN\" && grep -q ' mimeapps default\$' \"$LEDGER\""
 check "then another failure: both are listed" "grep -q ' cosmicdir $TNAME\$' \"$LEDGER\" && grep -q ' mimeapps default\$' \"$LEDGER\""
 bash "$DS" enter >> "$HOME/x12.txt" 2>&1
 check "the next enter: the other desktop's copies are intact" "grep -q nautilus \"$OUT\" && grep -q '(0, 8)' \"$TOUT/v1/gaps\""
-check "the next enter: Lapin UX's choices are in place" "grep -q cosmic-files \"$M\" && grep -q cosmic-files \"$IN\" && grep -q '(0, 4)' \"$THEME/v1/gaps\" && grep -q '(0, 4)' \"$TIN/v1/gaps\" && [ ! -e \"$LEDGER\" ]"
+check "the next enter: Lapin UX's choices are in place" "grep -q cosmic-files-edited \"$M\" && grep -q cosmic-files-edited \"$IN\" && grep -q '(0, 4)' \"$THEME/v1/gaps\" && grep -q '(0, 4)' \"$TIN/v1/gaps\" && [ ! -e \"$LEDGER\" ]"
 bash "$DS" leave >> "$HOME/x12.txt" 2>&1
 check "the leave after that: the other desktop's settings are back" "grep -q nautilus \"$M\" && grep -q '(0, 8)' \"$THEME/v1/gaps\" && [ ! -e \"$LEDGER\" ]"
+
+# 13. The default-apps link is pointed somewhere else, or replaced, during a session.
+linked() {   # a session over a linked default-apps list, with Lapin UX's own choice stored
+  fresh; rm -rf "$HOME/dots"; mkdir -p "$HOME/dots"
+  defaults nautilus "$HOME/dots/a.list"; ln -s "$HOME/dots/a.list" "$M"
+  bash "$U" --snapshot; bash "$DS" enter
+  defaults cosmic-files   # written through the link
+  bash "$DS" leave; bash "$DS" enter
+}
+linked > "$HOME/x13.txt" 2>&1
+defaults chosen "$HOME/dots/b.list"; ln -sfn "$HOME/dots/b.list" "$M"
+bash "$DS" leave >> "$HOME/x13.txt" 2>&1
+check "a moved link: the file it led to is handed back" "grep -q nautilus \"$HOME/dots/a.list\" && grep -q cosmic-files \"$IN\" && [ ! -e \"$LEDGER\" ]"
+check "a moved link: the new link and its file are left" "[ \"\$(readlink \"$M\")\" = \"$HOME/dots/b.list\" ] && grep -q chosen \"$HOME/dots/b.list\""
+linked > "$HOME/x13.txt" 2>&1
+rm "$M"; defaults chosen
+bash "$DS" leave >> "$HOME/x13.txt" 2>&1
+check "a replaced link: both places are handed back" "grep -q nautilus \"$HOME/dots/a.list\" && grep -q nautilus \"$M\" && [ ! -e \"$LEDGER\" ]"
+check "a replaced link: the new choice is Lapin UX's" "grep -q chosen \"$IN\""
+
+# 14. A theme folder that can't be read at leave.
+entered
+chmod 000 "$THEME"
+bash "$DS" leave > "$HOME/x14.txt" 2>&1
+chmod 700 "$THEME"
+check "an unreadable folder: left live and listed" "grep -q '(0, 4)' \"$THEME/v1/gaps\" && grep -qx 'T cosmicdir $TNAME' \"$LEDGER\" && grep -q '(0, 4)' \"$TIN/v1/gaps\""
+bash "$DS" leave >> "$HOME/x14.txt" 2>&1
+check "an unreadable folder: handed back once it can be read" "grep -q '(0, 8)' \"$THEME/v1/gaps\" && grep -q '(0, 4)' \"$TIN/v1/gaps\" && [ ! -e \"$LEDGER\" ]"
+
+# 15. What an earlier save left half written can't be cleared.
+mkdir -p "$HOME/no-stale"
+printf '#!/bin/sh\nfor a; do [ "$a" != "%s" ] || exit 1; done\nexec %s "$@"\n' \
+  "$TIN.lapin-new" "$REALRM" > "$HOME/no-stale/rm"
+chmod +x "$HOME/no-stale/rm"
+entered
+mkdir -p "$TIN.lapin-new"; theme '(0, 6)' 1
+PATH="$HOME/no-stale:$PATH" bash "$DS" leave > "$HOME/x15.txt" 2>&1
+check "a stuck half-written copy: nothing is replaced" "grep -q '(0, 4)' \"$TIN/v1/gaps\" && grep -q '(0, 6)' \"$THEME/v1/gaps\" && grep -qx 'T cosmicdir $TNAME' \"$LEDGER\""
+bash "$DS" leave >> "$HOME/x15.txt" 2>&1
+check "a stuck half-written copy: saved once it can be cleared" "grep -q '(0, 6)' \"$TIN/v1/gaps\" && grep -q '(0, 8)' \"$THEME/v1/gaps\" && [ ! -e \"$LEDGER\" ]"
+
+# 16. A list removed after a failed hand-back stays removed.
+entered
+PATH="$HOME/no-defaults:$PATH" bash "$DS" leave > "$HOME/x16.txt" 2>&1
+rm "$M"
+bash "$DS" leave >> "$HOME/x16.txt" 2>&1
+check "a removed list: not made again" "[ ! -e \"$M\" ] && [ ! -e \"$LEDGER\" ]"
+check "a removed list: the previous one is kept as a backup" "grep -rq nautilus \"$STATEDIR/kept-copies\""
+
+# 17. No dconf tool when a session starts.
+mkdir -p "$HOME/nodconf"; cp -s /usr/bin/* "$HOME/nodconf/" 2>/dev/null; rm -f "$HOME/nodconf/dconf"
+entered; bash "$DS" leave
+dconf write /org/gnome/desktop/interface/cursor-theme "'Mine'"
+PATH="$FAKEBIN:$HOME/nodconf" bash "$DS" enter > "$HOME/x17.txt" 2>&1
+check "no dconf at the start: its settings are skipped" "grep -qx 'dconf cursor-theme' \"$STATEDIR/lapin-skipped\""
+bash "$DS" leave >> "$HOME/x17.txt" 2>&1
+check "no dconf at the start: nothing of the other desktop's is taken" "[ \"\$(rd cursor-theme)\" = \"'Mine'\" ] && ! grep -q Mine \"$STATEDIR/lapin-desktop/dconf/cursor-theme\""
+dconf reset /org/gnome/desktop/interface/cursor-theme
+
+# 18. A leave stopped right after the session marker is gone.
+mkdir -p "$HOME/stop-unmark"
+printf '#!/bin/sh\n%s "$@"\nfor a; do [ "$a" != "%s" ] || kill -9 $PPID; done\n' \
+  "$REALRM" "$STATEDIR/lapin-active" > "$HOME/stop-unmark/rm"
+chmod +x "$HOME/stop-unmark/rm"
+entered
+{ PATH="$HOME/stop-unmark:$PATH" bash "$DS" leave > "$HOME/x18.txt" 2>&1; } 2>/dev/null
+check "a stop after the marker: every choice is already stored" "[ ! -e \"$STATEDIR/lapin-active\" ] && [ -e \"$LEDGER\" ] && ! grep -q '^T ' \"$LEDGER\""
+defaults other-edit
+bash "$DS" leave >> "$HOME/x18.txt" 2>&1
+check "a stop after the marker: a later change is not taken for Lapin UX's" "grep -q cosmic-files \"$IN\" && grep -q other-edit \"$M\""
+
+# 19. Uninstall while the pointer can't be handed back.
+fresh
+mkdir -p "$(dirname "$P")" "$(dirname "$POUT")" "$HOME/no-pointer"
+printf '[Icon Theme]\nInherits=Cursor-Concept-W11-Tail-HDPi-by-JepriCreations\n' > "$P"
+printf '[Icon Theme]\nInherits=Adwaita\n' > "$POUT"
+printf '#!/bin/sh\nfor a; do last=$a; done\n[ "$last" = "%s" ] && exit 1\nexec %s "$@"\n' \
+  "$P" "$REALMV" > "$HOME/no-pointer/mv"
+chmod +x "$HOME/no-pointer/mv"
+PATH="$HOME/no-pointer:$PATH" bash "$U" --settings-only --yes > "$HOME/x19.txt" 2>&1
+check "a stuck pointer at uninstall: the saved copy is kept" "grep -q Adwaita \"$STATEDIR\"-kept-*/other-desktops/pointer/default"
 }
 # fakebin/pgrep only sees processes this run started, never the surrounding session
 if [ -n "${SCEN:-}" ]; then export LAPIN_TEST_ROOT=$$; "scen$SCEN"; exit $fail; fi
