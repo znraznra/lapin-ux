@@ -543,14 +543,14 @@ impl App {
             self.notice = Some(self.problem.clone().unwrap_or_else(|| "The player engine is still starting.".into()));
             return;
         };
+        if use_video {
+            // wherever the video was started from, show where its picture is
+            self.section = Section::Videos;
+        }
         if use_video != self.video_on {
             // the other engine stops, and its last events are ignored from here on
             if let Some(other) = if use_video { &self.engine } else { &self.video } {
                 other.stop();
-            }
-            if use_video {
-                // wherever the video was started from, show where its picture is
-                self.section = Section::Videos;
             }
             self.video_on = use_video;
             self.frame = None;
@@ -2196,6 +2196,10 @@ impl cosmic::Application for App {
         // full screen is only for the picture, and a typed prompt needs the window
         if self.fullscreen && (!self.video_on || self.ask.is_some()) {
             task = Task::batch([task, self.set_fullscreen(false)]);
+        }
+        // the mini player has no room for the prompt; resize after any full screen exit
+        if self.mini && self.ask.is_some() {
+            task = task.chain(self.do_action(Action::ToggleMini));
         }
         mpris::publish(self.mpris_state());
         task

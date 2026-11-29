@@ -536,7 +536,7 @@ impl Player {
             }
             let conf = engine::config_dir().join("mpv");
             let _ = std::fs::create_dir_all(&conf);
-            let opts: [(&str, String); 15] = [
+            let opts: [(&str, String); 16] = [
                 // Our own folder: the user's ~/.config/mpv is neither read nor changed.
                 ("config", "no".into()),
                 ("config-dir", conf.display().to_string()),
@@ -545,6 +545,8 @@ impl Player {
                 // the turn alone and the app's own picture filter does it.
                 ("video-rotate", "no".into()),
                 ("hwdec", hwdec_start(gpu).into()),
+                // A fallback picked for one file is undone before the next one loads.
+                ("reset-on-next-file", "hwdec".into()),
                 ("idle", "yes".into()),
                 ("keep-open", "no".into()),
                 ("osc", "no".into()),
@@ -637,8 +639,6 @@ impl Player {
                 }
                 ffi::mpv_event_id_MPV_EVENT_END_FILE => {
                     self.file_open = false;
-                    // The next file tries the first choice again, not this file's fallback.
-                    self.set_hwdec(hwdec_start(self.gpu));
                     // SAFETY: END_FILE events carry an mpv_event_end_file.
                     let end = unsafe { &*(ev.data as *const ffi::mpv_event_end_file) };
                     if let Some(e) = end_event(end.reason, || error_text(end.error)) {
@@ -787,6 +787,12 @@ fn run(rx: std_mpsc::Receiver<Msg>, wake: *mut c_void, gpu: bool, engine: Engine
     }
 }
 
+/// A command from the app. `quit` ends the thread on purpose, so it must not
+/// reach libmpv and come back as an engine that stopped by itself.
+fn message(args: Vec<Value>, id: Option<u64>) -> Msg {
+    if args.first().and_then(Value::as_str) == Some("quit") { Msg::Quit } else { Msg::Cmd(args, id) }
+}
+
 /// Tells the engine thread to stop when the subscription is dropped. libmpv's
 /// callbacks hold a sender of their own, so the channel never closes by itself.
 struct QuitOnDrop(std_mpsc::Sender<Msg>);
@@ -835,7 +841,7 @@ pub fn subscription(gpu: bool, size: Arc<AtomicU64>) -> Subscription<Out> {
             loop {
                 tokio::select! {
                     cmd = cmds.recv(), if commands_open => match cmd {
-                        Some((args, id)) => { let _ = quit.0.send(Msg::Cmd(args, id)); }
+                        Some((args, id)) => { let _ = quit.0.send(message(args, id)); }
                         // Nobody can command it any more; keep reading what it still says.
                         None => {
                             commands_open = false;
@@ -867,6 +873,12 @@ mod tests {
     fn hwdec_follows_the_setting() {
         assert_eq!(hwdec_start(true), "auto-safe");
         assert_eq!(hwdec_start(false), "no");
+    }
+
+    #[test]
+    fn a_requested_quit_ends_the_thread_without_asking_libmpv() {
+        assert!(matches!(message(vec![serde_json::json!("quit")], None), Msg::Quit));
+        assert!(matches!(message(vec![serde_json::json!("stop")], Some(3)), Msg::Cmd(_, Some(3))));
     }
 
     #[test]
