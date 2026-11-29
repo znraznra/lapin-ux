@@ -146,6 +146,18 @@ use it for one test.
   `$XDG_RUNTIME_DIR/lapin-ux-session.pid` alive). Accounts set up before
   this existed: on the first `enter`, values that look like Lapin's stay
   Lapin's, and the other desktops get the restore point or their default.
+- **A swap that fails or stops costs neither desktop its values** (#223).
+  A saved copy is replaced only once its new one is complete, and a setting
+  that can't be saved isn't swapped. An unfinished swap is listed in
+  `lapin-entering` (an entry that stopped half way) or `lapin-unresolved`
+  (still to be handed back) and tried again at the next `enter` or `leave`.
+  A value already stored as Lapin UX's isn't stored a second time, so a retry
+  never saves another desktop's value as Lapin's. A retry that finds a setting
+  changed since (set to something that matches neither saved copy nor the
+  default) leaves it in place and sets the other desktops' earlier copy aside
+  in `kept-copies/`. If an uninstall can't hand everything back, or
+  copies were set aside, the saved copies move to
+  `~/.local/state/lapin-ux-kept-<timestamp>` and the uninstall carries on.
 - **Lapin's versions of COSMIC parts only look like Lapin inside Lapin UX.**
   The volume/brightness pop-ups and admin prompt (cosmic-osd fork), the
   touch keyboard (cosmic-osk fork), the Open/Save dialogs (cosmic-files

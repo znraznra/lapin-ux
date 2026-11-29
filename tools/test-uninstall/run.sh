@@ -653,6 +653,7 @@ check "a failed save at leave: the other desktop's copy is kept" "grep -q nautil
 check "a failed save at leave: it is remembered for next time" "[ -f \"$STATEDIR/lapin-unresolved\" ] || [ -f \"$STATEDIR/lapin-active\" ]"
 bash "$DS" leave > "$HOME/out3e2.txt" 2>&1
 check "a later leave hands it back" "grep -q nautilus.desktop \"$M\" && [ ! -e \"$STATEDIR/lapin-unresolved\" ] && [ ! -e \"$STATEDIR/lapin-active\" ]"
+check "a later leave keeps Lapin UX's choice" "grep -q lapin-pick.desktop \"$IN\""
 # 3f. A failed hand-back that can't be written down keeps the journal.
 printf '[Default Applications]\ninode/directory=nautilus.desktop\n' > "$M"
 bash "$DS" enter; bash "$DS" leave
@@ -666,6 +667,7 @@ rmdir "$STATEDIR/lapin-unresolved.new"
 check "an unrecorded failure: the journal stays for the retry" "[ -f \"$STATEDIR/lapin-entering\" ]"
 check "an unrecorded failure: the other desktop's copy is kept" "grep -q nautilus.desktop \"$OUT\""
 bash "$DS" leave > /dev/null 2>&1
+check "the retry hands it back and clears the markers" "grep -q nautilus.desktop \"$M\" && [ ! -e \"$STATEDIR/lapin-entering\" ] && [ ! -e \"$STATEDIR/lapin-unresolved\" ] && [ ! -e \"$STATEDIR/lapin-active\" ]"
 printf '[Default Applications]\ninode/directory=nautilus.desktop\n' > "$M"
 rm -f "$STATEDIR/lapin-entering" "$STATEDIR/lapin-unresolved"
 fi
@@ -682,11 +684,145 @@ rm -f "$M"; ln -s defaults/mimeapps.list "$M"
 bash "$DS" enter; bash "$DS" leave
 check "a symlinked mimeapps.list: the link is kept through a round trip" "[ -L \"$M\" ] && grep -q nautilus.desktop \"$HOME/.config/defaults/mimeapps.list\""
 }
+scenX() {
+echo "X: failures during a swap or a retry never cost either desktop its values (#223)"
+DS="$(dirname "$U")/lapin-ux-desktop-settings"
+M="$HOME/.config/mimeapps.list"
+STATEDIR="${XDG_STATE_HOME:-$HOME/.local/state}/lapin-ux"
+LEDGER="$STATEDIR/lapin-unresolved"
+OUT="$STATEDIR/other-desktops/mimeapps/default"; IN="$STATEDIR/lapin-desktop/mimeapps/default"
+TNAME=com.system76.CosmicTheme.Dark.Builder
+THEME="$HOME/.config/cosmic/$TNAME"
+TOUT="$STATEDIR/other-desktops/cosmicdir/$TNAME"; TIN="$STATEDIR/lapin-desktop/cosmicdir/$TNAME"
+P="$HOME/.local/share/icons/default/index.theme"; POUT="$STATEDIR/other-desktops/pointer/default"
+fresh() {   # no state and no settings from the case before
+  rm -rf "$STATEDIR" "$STATEDIR"-kept-* "$HOME/.config/cosmic" "$HOME/.config/defaults" "$HOME/.local/share" "$M"
+  mkdir -p "$HOME/.config"
+}
+defaults() { printf '[Default Applications]\ninode/directory=%s.desktop\n' "$1" > "${2:-$M}"; }
+theme() { mkdir -p "$THEME/v1"; printf '%s' "$1" > "$THEME/v1/gaps"; printf '%s' "$2" > "$THEME/v1/active_hint"; }
+entered() {   # a Lapin session with its own theme and defaults, over another desktop's
+  fresh; theme '(0, 8)' 3; defaults nautilus
+  bash "$U" --snapshot; bash "$DS" enter
+  theme '(0, 4)' 0; defaults cosmic-files
+  bash "$DS" leave; bash "$DS" enter
+}
+# Stand-ins that fail on one target only, as a full or failing disk would.
+REALMV=$(command -v mv)
+mkdir -p "$HOME/no-theme" "$HOME/no-both" "$HOME/no-record"
+printf '#!/bin/sh\nfor a; do last=$a; done\n[ "$last" = "%s" ] && exit 1\nexec %s "$@"\n' \
+  "$THEME" "$REALMV" > "$HOME/no-theme/mv"
+printf '#!/bin/sh\nfor a; do last=$a; done\n[ "$last" = "%s" ] && exit 1\n[ "$last" = "%s" ] && exit 1\nexec %s "$@"\n' \
+  "$THEME" "$M" "$REALMV" > "$HOME/no-both/mv"
+# Puts the theme in place, then stops the hand-back list from being rewritten.
+printf '#!/bin/sh\nfor a; do last=$a; done\n%s "$@" || exit 1\n[ "$last" != "%s" ] || mkdir -p "%s"\nexit 0\n' \
+  "$REALMV" "$THEME" "$LEDGER.new" > "$HOME/no-record/mv"
+chmod +x "$HOME/no-theme/mv" "$HOME/no-both/mv" "$HOME/no-record/mv"
+
+# 1. mimeapps.list links into a folder that isn't there.
+fresh
+ln -s defaults/mimeapps.list "$M"
+bash "$U" --snapshot; bash "$DS" enter > "$HOME/x1.txt" 2>&1
+check "a link into a missing folder: kept through enter" "[ -L \"$M\" ] && [ \"\$(readlink \"$M\")\" = defaults/mimeapps.list ]"
+bash "$DS" leave >> "$HOME/x1.txt" 2>&1
+check "a link into a missing folder: kept through leave" "[ -L \"$M\" ] && [ \"\$(readlink \"$M\")\" = defaults/mimeapps.list ] && [ ! -e \"$HOME/.config/defaults\" ]"
+
+# 2. A stopped entry, the live file matches neither copy, and no backup can be made.
+fresh
+mkdir -p "$(dirname "$OUT")" "$(dirname "$IN")"
+defaults nautilus "$OUT"; defaults cosmic-files "$IN"; defaults changed
+echo "A mimeapps default" > "$STATEDIR/lapin-entering"
+: > "$STATEDIR/kept-copies"
+bash "$DS" enter > "$HOME/x2.txt" 2>&1
+check "no backup possible: both saved copies are kept" "grep -q nautilus \"$OUT\" && grep -q cosmic-files \"$IN\""
+check "no backup possible: the live file is left, the item stays listed" "grep -q changed \"$M\" && grep -qx 'R mimeapps default' \"$LEDGER\""
+rm -f "$STATEDIR/kept-copies"
+bash "$DS" leave >> "$HOME/x2.txt" 2>&1
+check "once a backup can be made: the previous value is kept in it" "grep -q nautilus \"$STATEDIR\"/kept-copies/*/mimeapps-default/default && [ ! -e \"$LEDGER\" ]"
+check "once a backup can be made: the later change stays, Lapin UX's copy too" "grep -q changed \"$M\" && grep -q cosmic-files \"$IN\""
+
+# 3. Two settings kept as backups in one run.
+fresh
+mkdir -p "$(dirname "$OUT")" "$(dirname "$POUT")" "$(dirname "$P")"
+defaults nautilus "$OUT"; defaults changed
+printf '[Icon Theme]\nInherits=Adwaita\n' > "$POUT"
+printf '[Icon Theme]\nInherits=Breeze\n' > "$P"
+printf 'A pointer default\nA mimeapps default\n' > "$STATEDIR/lapin-entering"
+bash "$DS" leave > "$HOME/x3.txt" 2>&1
+check "two backups at once: each holds its own copy" "grep -q Adwaita \"$STATEDIR\"/kept-copies/*/pointer-default/default && grep -q nautilus \"$STATEDIR\"/kept-copies/*/mimeapps-default/default"
+check "two backups at once: neither holds the other's" "! grep -q nautilus \"$STATEDIR\"/kept-copies/*/pointer-default/default && ! grep -q Adwaita \"$STATEDIR\"/kept-copies/*/mimeapps-default/default"
+check "two backups at once: the live files are left" "grep -q Breeze \"$P\" && grep -q changed \"$M\""
+
+# 4. A theme folder can be neither switched nor put back on enter.
+broken_enter() {
+  entered; bash "$DS" leave
+  PATH="$HOME/no-theme:$PATH" bash "$DS" enter > "$HOME/x4.txt" 2>&1
+}
+broken_enter
+check "a theme folder stuck on enter: listed for hand-back" "[ ! -e \"$THEME\" ] && grep -qx 'R cosmicdir $TNAME' \"$LEDGER\""
+check "a theme folder stuck on enter: both copies are whole" "grep -q '(0, 8)' \"$TOUT/v1/gaps\" && grep -q '(0, 4)' \"$TIN/v1/gaps\""
+bash "$DS" leave >> "$HOME/x4.txt" 2>&1
+check "a theme folder stuck on enter: leave brings it back" "grep -q '(0, 8)' \"$THEME/v1/gaps\" && grep -q '(0, 4)' \"$TIN/v1/gaps\" && [ ! -e \"$LEDGER\" ]"
+broken_enter
+PATH="$HOME/no-theme:$PATH" bash "$U" --settings-only --yes > "$HOME/x4u.txt" 2>&1
+check "uninstall that can't hand it back: the saved copies are kept" "grep -q '(0, 8)' \"$STATEDIR\"-kept-*/other-desktops/cosmicdir/$TNAME/v1/gaps && grep -q '(0, 4)' \"$STATEDIR\"-kept-*/lapin-desktop/cosmicdir/$TNAME/v1/gaps"
+
+# 5. The hand-back fails at leave: the retry must not save the live folder again.
+entered
+PATH="$HOME/no-theme:$PATH" bash "$DS" leave > "$HOME/x5.txt" 2>&1
+check "a failed hand-back: Lapin UX's theme is stored, the item listed" "grep -q '(0, 4)' \"$TIN/v1/gaps\" && grep -qx 'R cosmicdir $TNAME' \"$LEDGER\" && [ ! -e \"$THEME\" ]"
+bash "$DS" leave >> "$HOME/x5.txt" 2>&1
+check "the retry: hands the other desktop's theme back" "grep -q '(0, 8)' \"$THEME/v1/gaps\" && [ ! -e \"$LEDGER\" ]"
+check "the retry: Lapin UX's theme is not saved over" "grep -q '(0, 4)' \"$TIN/v1/gaps\" && [ ! -e \"$TIN.absent\" ]"
+
+# 6. Two settings fail to hand back, then the next enter can't finish them either.
+entered
+PATH="$HOME/no-both:$PATH" bash "$DS" leave > "$HOME/x6.txt" 2>&1
+check "two failed hand-backs: both are listed" "grep -qx 'R cosmicdir $TNAME' \"$LEDGER\" && grep -qx 'R mimeapps default' \"$LEDGER\""
+PATH="$HOME/no-both:$PATH" bash "$DS" enter >> "$HOME/x6.txt" 2>&1
+check "an enter over them: neither saved copy is overwritten" "grep -q nautilus \"$OUT\" && grep -q '(0, 8)' \"$TOUT/v1/gaps\""
+check "an enter over them: both stay listed" "grep -q ' cosmicdir $TNAME\$' \"$LEDGER\" && grep -q ' mimeapps default\$' \"$LEDGER\""
+bash "$DS" leave >> "$HOME/x6.txt" 2>&1
+check "the leave after: both are handed back" "grep -q nautilus \"$M\" && grep -q '(0, 8)' \"$THEME/v1/gaps\" && [ ! -e \"$LEDGER\" ]"
+check "the leave after: Lapin UX's choices survive" "grep -q cosmic-files \"$IN\" && grep -q '(0, 4)' \"$TIN/v1/gaps\""
+
+# 7. The hand-back list stops being writable part way through a leave.
+entered
+PATH="$HOME/no-record:$PATH" bash "$DS" leave > "$HOME/x7.txt" 2>&1
+check "an unwritable list: later settings wait, still listed" "grep -q cosmic-files \"$M\" && grep -q ' mimeapps default\$' \"$LEDGER\""
+rmdir "$LEDGER.new"
+bash "$DS" leave >> "$HOME/x7.txt" 2>&1
+check "the next leave: finishes what was left" "grep -q nautilus \"$M\" && grep -q '(0, 8)' \"$THEME/v1/gaps\" && [ ! -e \"$LEDGER\" ]"
+check "the next leave: done settings are not saved again" "grep -q '(0, 4)' \"$TIN/v1/gaps\" && grep -q cosmic-files \"$IN\""
+
+# 8. A power cut in the middle of swapping a folder: nothing live, the old one aside.
+fresh
+mkdir -p "$TOUT/v1" "$TIN/v1" "$THEME.lapin-old.1.2"
+printf '(0, 8)' > "$TOUT/v1/gaps"; printf '(0, 4)' > "$TIN/v1/gaps"
+echo "A cosmicdir $TNAME" > "$STATEDIR/lapin-entering"
+bash "$DS" leave > "$HOME/x8.txt" 2>&1
+check "a half-swapped folder: handed back, not taken for a change" "grep -q '(0, 8)' \"$THEME/v1/gaps\" && [ ! -e \"$STATEDIR/kept-copies\" ] && [ ! -e \"$LEDGER\" ]"
+# 9. A power cut while a saved copy was being replaced.
+fresh
+mkdir -p "$(dirname "$OUT")" "$(dirname "$IN")"
+defaults nautilus "$OUT.lapin-old"; defaults cosmic-files "$IN"; defaults cosmic-files
+echo "A mimeapps default" > "$STATEDIR/lapin-entering"
+bash "$DS" leave > "$HOME/x9.txt" 2>&1
+check "a copy left aside: it is used again" "grep -q nautilus \"$OUT\" && grep -q nautilus \"$M\""
+# 10. A setting that is a relative link can't be copied as a link.
+fresh
+K="$HOME/.config/cosmic/com.system76.CosmicTk/v1"
+mkdir -p "$K"; echo '"Adwaita"' > "$K/real_icons"; ln -s real_icons "$K/icon_theme"
+bash "$DS" enter > "$HOME/x10.txt" 2>&1; bash "$DS" leave >> "$HOME/x10.txt" 2>&1
+check "a relative linked setting: left as it is" "[ -L \"$K/icon_theme\" ] && grep -q Adwaita \"$K/icon_theme\""
+}
 # fakebin/pgrep only sees processes this run started, never the surrounding session
 if [ -n "${SCEN:-}" ]; then export LAPIN_TEST_ROOT=$$; "scen$SCEN"; exit $fail; fi
-for x in A B C D E F G H I J K L M N O P Q R S T V W; do
+for x in A B C D E F G H I J K L M N O P Q R S T V W X; do
   h=$(mktemp -d); mkdir -p "$h/run"
-  env -i HOME="$h" USER="$USER" XDG_RUNTIME_DIR="$h/run" PATH="$FAKEBIN:/usr/bin:/bin" XDG_DATA_DIRS=/usr/share SCEN="$x" dbus-run-session -- bash "$0" "$U" > "$h.log" 2>&1 || fail=1
+  # GIO_USE_VFS=local: otherwise dconf starts gvfs on the private bus, which
+  # complains "A connection to the bus can't be made" when that bus closes.
+  env -i HOME="$h" USER="$USER" XDG_RUNTIME_DIR="$h/run" PATH="$FAKEBIN:/usr/bin:/bin" XDG_DATA_DIRS=/usr/share GIO_USE_VFS=local SCEN="$x" dbus-run-session -- bash "$0" "$U" > "$h.log" 2>&1 || fail=1
   grep -v -e dbus-daemon -e '^$' "$h.log"
 done
 exit $fail
