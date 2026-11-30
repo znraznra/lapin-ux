@@ -409,6 +409,9 @@ struct App {
     engine: Option<engine::Engine>,
     problem: Option<String>,
     notice: Option<String>,
+    /// The last play could not be written down. Kept apart from `notice`,
+    /// which clears as soon as the file loads.
+    history_problem: Option<String>,
     tracks: Vec<Track>,
     scanning: bool,
     stations: Vec<Station>,
@@ -567,6 +570,14 @@ fn played_path() -> PathBuf {
     engine::config_dir().join("played.json")
 }
 
+/// Writes one of the play history files, making the folder first.
+fn write_history<T: serde::Serialize>(path: &std::path::Path, value: &T) -> std::io::Result<()> {
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    std::fs::write(path, serde_json::to_string(value)?)
+}
+
 /// Where a queue item goes while the two engines may still be starting.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Route {
@@ -673,12 +684,29 @@ impl App {
             let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
             self.played.insert(item.target.clone(), now);
             *self.plays.entry(item.target).or_insert(0) += 1;
-            if let Some(dir) = plays_path().parent() {
-                let _ = std::fs::create_dir_all(dir);
-            }
-            let _ = std::fs::write(plays_path(), serde_json::to_string(&self.plays).unwrap_or_default());
-            let _ = std::fs::write(played_path(), serde_json::to_string(&self.played).unwrap_or_default());
+            // the second file is written even when the first one fails
+            let saved = write_history(&plays_path(), &self.plays).and(write_history(&played_path(), &self.played));
+            self.history_problem = saved.err().map(|e| format!("Your play history could not be saved: {e}"));
         }
+    }
+
+    /// Takes a newer reading of the library. An open album page follows its
+    /// files, whose album may go by another name or artist now.
+    fn set_tracks(&mut self, tracks: Vec<Track>) {
+        let catalog = catalog::Catalog::build(&tracks);
+        for page in &mut self.pages {
+            let pages::Page::Album(key) = page else { continue };
+            if catalog.album(key).is_some() {
+                continue;
+            }
+            let Some(old) = self.catalog.album(key) else { continue };
+            let files = old.tracks.iter().map(|&i| self.tracks[i].path.as_path()).collect();
+            if let Some(new) = catalog.album_holding(&tracks, &files) {
+                *key = new.key.clone();
+            }
+        }
+        self.catalog = catalog;
+        self.tracks = tracks;
     }
 
     /// The music process has neither started nor failed yet.
@@ -1152,7 +1180,7 @@ impl App {
 
     /// The lines shown under the transport bar.
     fn messages(&self) -> impl Iterator<Item = &String> {
-        self.problem.as_ref().or(self.notice.as_ref()).into_iter().chain(self.fallback.as_ref())
+        self.problem.as_ref().or(self.notice.as_ref()).into_iter().chain(self.fallback.as_ref()).chain(self.history_problem.as_ref())
     }
 
     /// Whether the playlist opens beside the video list while a video plays.
@@ -2114,15 +2142,13 @@ impl App {
                     self.notice = Some(format!("{skipped} folder{} or file{} in the library folders could not be read, so some items may be missing.", if skipped == 1 { "" } else { "s" }, if skipped == 1 { "" } else { "s" }));
                 }
                 let next = self.enrich(&t);
-                self.catalog = catalog::Catalog::build(&t);
-                self.tracks = t;
+                self.set_tracks(t);
                 return next;
             }
             Message::Tagged(id, t) => {
                 // an empty answer means the reader failed: keep the names from the folders
                 if id == self.scan_id && !t.is_empty() {
-                    self.catalog = catalog::Catalog::build(&t);
-                    self.tracks = t;
+                    self.set_tracks(t);
                 }
             }
             Message::Covers(id, found) => {
@@ -2292,6 +2318,7 @@ impl cosmic::Application for App {
             engine: None,
             problem: None,
             notice: None,
+            history_problem: None,
             tracks: Vec::new(),
             scanning: true,
             stations: Vec::new(),
@@ -2679,6 +2706,35 @@ mod tests {
         app.open_page(pages::Page::TopPicks);
         app.show_section(Section::Songs);
         assert!(app.pages.is_empty());
+    }
+
+    #[test]
+    fn an_open_album_page_follows_its_files_through_a_new_reading() {
+        let mut app = app(Vec::new());
+        let mut track = library::Track {
+            path: "/music/a/one.mp3".into(),
+            title: "One".into(),
+            artist: "Someone".into(),
+            album: "a".into(),
+            kind: Kind::Audio,
+            added: 1,
+            meta: Default::default(),
+        };
+        app.set_tracks(vec![track.clone()]);
+        let key = app.catalog.albums[0].key.clone();
+        app.open_page(pages::Page::Album(key));
+        track.album = "First".into();
+        track.meta.album_artist = "Someone".into();
+        app.set_tracks(vec![track]);
+        let Some(pages::Page::Album(key)) = app.pages.last() else { panic!("the album page closed") };
+        assert_eq!(app.catalog.album(key).map(|a| a.key.name.as_str()), Some("First"));
+    }
+
+    #[test]
+    fn a_history_file_that_cannot_be_written_is_reported() {
+        // a file stands where the folder should be
+        let under_a_file = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml/plays.json");
+        assert!(write_history(&under_a_file, &[1]).is_err());
     }
 
     #[test]
