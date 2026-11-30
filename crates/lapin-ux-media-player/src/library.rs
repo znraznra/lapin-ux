@@ -23,6 +23,22 @@ pub struct Track {
     pub artist: String,
     pub album: String,
     pub kind: Kind,
+    /// When the file appeared on this computer, in Unix seconds (0: unknown).
+    pub added: u64,
+    pub meta: Meta,
+}
+
+/// What only a file's own tags can say, used by the music pages. Empty or 0 when
+/// the tag is missing or tag reading is switched off.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Meta {
+    pub album_artist: String,
+    /// One or more names, separated by `;`. The same goes for `composer`.
+    pub genre: String,
+    pub composer: String,
+    pub year: u32,
+    pub disc: u32,
+    pub number: u32,
 }
 
 pub fn kind_of(path: &Path) -> Option<Kind> {
@@ -56,7 +72,13 @@ pub fn track_from_path(root: &Path, path: &Path) -> Option<Track> {
         (Kind::Audio, 2) => (parts[0].clone(), String::new()),
         _ => (String::new(), String::new()),
     };
-    Some(Track { path: path.to_path_buf(), title: clean_title(&stem), artist, album, kind })
+    Some(Track { path: path.to_path_buf(), title: clean_title(&stem), artist, album, kind, added: 0, meta: Meta::default() })
+}
+
+/// The file's creation time, or its modified time where the disk keeps no
+/// creation time.
+fn added_at(m: &std::fs::Metadata) -> u64 {
+    m.created().or_else(|_| m.modified()).ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs())
 }
 
 /// Files found, and how many folders or entries could not be read.
@@ -100,7 +122,8 @@ pub fn scan_report(root: &Path) -> (Vec<Track>, usize) {
                     }
                     continue;
                 }
-                if let Some(t) = track_from_path(root, &p) {
+                if let Some(mut t) = track_from_path(root, &p) {
+                    t.added = e.metadata().map_or(0, |m| added_at(&m));
                     out.push(t);
                 }
             }
@@ -114,19 +137,6 @@ pub fn scan_report(root: &Path) -> (Vec<Track>, usize) {
 
 pub fn scan(root: &Path) -> Vec<Track> {
     scan_report(root).0
-}
-
-/// Distinct non-empty values, in first-seen order.
-#[allow(dead_code)]
-pub fn distinct<'a>(tracks: &'a [Track], f: impl Fn(&'a Track) -> &'a str) -> Vec<&'a str> {
-    let mut seen: Vec<&str> = Vec::new();
-    for t in tracks {
-        let v = f(t);
-        if !v.is_empty() && !seen.contains(&v) {
-            seen.push(v);
-        }
-    }
-    seen
 }
 
 pub fn matches(t: &Track, query: &str) -> bool {
