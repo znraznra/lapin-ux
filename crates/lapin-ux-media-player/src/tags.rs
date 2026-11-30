@@ -15,7 +15,7 @@ const NONE_KEPT: Duration = Duration::from_secs(24 * 3600);
 
 use serde::{Deserialize, Serialize};
 
-use crate::library::{Kind, Track};
+use crate::library::{Kind, Meta, Track};
 
 const PROBE_SECONDS: u64 = 10;
 const COVER_SIDE: u32 = 256;
@@ -31,10 +31,29 @@ pub struct Tags {
     pub artist: String,
     #[serde(default)]
     pub album: String,
+    #[serde(default)]
+    pub album_artist: String,
+    #[serde(default)]
+    pub genre: String,
+    #[serde(default)]
+    pub composer: String,
+    /// The next three are kept as the file wrote them ("2004-03-01", "3/12").
+    #[serde(default)]
+    pub date: String,
+    #[serde(default)]
+    pub disc: String,
+    #[serde(default)]
+    pub track: String,
 }
+
+/// Raised when more tags are read than before, so that files cached by an older
+/// version are read once more.
+const CACHE_VERSION: u8 = 2;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct Entry {
+    #[serde(default)]
+    version: u8,
     /// Modified time (seconds) and size when the tags were read.
     mtime: u64,
     size: u64,
@@ -97,7 +116,28 @@ pub fn parse_tags(json: &str) -> Option<Tags> {
         let a = get("artist");
         if a.is_empty() { get("album_artist") } else { a }
     };
-    Some(Tags { title: get("title"), artist, album: get("album") })
+    let first = |keys: &[&str]| keys.iter().map(|k| get(k)).find(|v| !v.is_empty()).unwrap_or_default();
+    Some(Tags {
+        title: get("title"),
+        artist,
+        album: get("album"),
+        album_artist: first(&["album_artist", "albumartist"]),
+        genre: get("genre"),
+        composer: get("composer"),
+        date: first(&["originaldate", "date", "year"]),
+        disc: first(&["disc", "discnumber"]),
+        track: first(&["track", "tracknumber"]),
+    })
+}
+
+/// The first run of four digits: "2004", "2004-03-01" and "01.03.2004" all work.
+fn year_of(date: &str) -> u32 {
+    date.split(|c: char| !c.is_ascii_digit()).find(|run| run.len() == 4).and_then(|run| run.parse().ok()).unwrap_or(0)
+}
+
+/// "3" and "3/12" are both 3.
+fn number_of(text: &str) -> u32 {
+    text.split('/').next().and_then(|n| n.trim().parse().ok()).unwrap_or(0)
 }
 
 /// Runs a command with a time limit and returns what it printed (at most 1 MB).
@@ -168,7 +208,7 @@ fn save_cache(map: &HashMap<String, Entry>) {
     }
 }
 
-/// Fills in title, artist and album from the files' own tags. A tag that is
+/// Fills in names and the rest of what the pages show from the files' own tags. A tag that is
 /// missing keeps what the folder names gave. Only music is read: for videos the
 /// file name is already the title.
 pub fn apply(mut tracks: Vec<Track>) -> Vec<Track> {
@@ -181,7 +221,7 @@ pub fn apply(mut tracks: Vec<Track>) -> Vec<Track> {
         let key = t.path.to_string_lossy().into_owned();
         let now = stamp(&t.path);
         let fresh = match (cache.get(&key), now) {
-            (Some(e), Some((m, s))) => e.mtime == m && e.size == s,
+            (Some(e), Some((m, s))) => e.version == CACHE_VERSION && e.mtime == m && e.size == s,
             _ => false,
         };
         if !fresh {
@@ -194,7 +234,7 @@ pub fn apply(mut tracks: Vec<Track>) -> Vec<Track> {
     if !todo.is_empty() {
         let found = probe_many(&todo);
         for (path, (mtime, size), tags) in found {
-            cache.insert(path.to_string_lossy().into_owned(), Entry { mtime, size, tags });
+            cache.insert(path.to_string_lossy().into_owned(), Entry { version: CACHE_VERSION, mtime, size, tags });
         }
         // forget files that are gone, so the cache does not grow for ever
         let live: std::collections::HashSet<String> = tracks.iter().map(|t| t.path.to_string_lossy().into_owned()).collect();
@@ -219,6 +259,14 @@ pub fn merge(t: &mut Track, tags: &Tags) {
     if !tags.album.is_empty() {
         t.album = tags.album.clone();
     }
+    t.meta = Meta {
+        album_artist: tags.album_artist.clone(),
+        genre: tags.genre.clone(),
+        composer: tags.composer.clone(),
+        year: year_of(&tags.date),
+        disc: number_of(&tags.disc),
+        number: number_of(&tags.track),
+    };
 }
 
 /// A few files at a time. A file ffprobe cannot read is cached as empty, so it
@@ -347,7 +395,7 @@ mod tests {
     #[test]
     fn tags_are_read_whatever_their_case() {
         let t = parse_tags(r#"{"format":{"tags":{"TITLE":" Song ","Artist":"Band","ALBUM":"Record"}}}"#).unwrap();
-        assert_eq!(t, Tags { title: "Song".into(), artist: "Band".into(), album: "Record".into() });
+        assert_eq!(t, Tags { title: "Song".into(), artist: "Band".into(), album: "Record".into(), ..Default::default() });
     }
 
     #[test]
@@ -364,9 +412,25 @@ mod tests {
 
     #[test]
     fn a_missing_tag_keeps_the_folder_name() {
-        let mut t = Track { path: "/m/A/B/x.mp3".into(), title: "x".into(), artist: "A".into(), album: "B".into(), kind: Kind::Audio };
+        let mut t = crate::library::track_from_path(std::path::Path::new("/m"), std::path::Path::new("/m/A/B/x.mp3")).unwrap();
         merge(&mut t, &Tags { title: "Real".into(), ..Default::default() });
         assert_eq!((t.title.as_str(), t.artist.as_str(), t.album.as_str()), ("Real", "A", "B"));
+    }
+
+    #[test]
+    fn page_tags_are_read_and_turned_into_numbers() {
+        let json = r#"{"format":{"tags":{"genre":"Rock;Pop","TRACKNUMBER":"3/12","disc":"2","date":"01.03.2004","composer":"C","ALBUMARTIST":"Group"}}}"#;
+        let mut t = crate::library::track_from_path(std::path::Path::new("/m"), std::path::Path::new("/m/A/B/x.mp3")).unwrap();
+        merge(&mut t, &parse_tags(json).unwrap());
+        assert_eq!(t.meta, Meta { album_artist: "Group".into(), genre: "Rock;Pop".into(), composer: "C".into(), year: 2004, disc: 2, number: 3 });
+        assert_eq!(year_of("2004-03-01"), 2004);
+        assert_eq!((year_of("unknown"), year_of("04"), number_of("x")), (0, 0, 0));
+    }
+
+    #[test]
+    fn a_cache_written_before_these_tags_is_read_again() {
+        let old: Entry = serde_json::from_str(r#"{"mtime":1,"size":2,"tags":{"title":"a"}}"#).unwrap();
+        assert_ne!(old.version, CACHE_VERSION);
     }
 
     #[test]

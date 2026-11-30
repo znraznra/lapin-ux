@@ -54,6 +54,7 @@ The days Lapin UX was actually worked on, taken from the commit history of `main
 | Mon 23 Nov | Media Player (#222), third stage: system file dialogs, titles and album pictures read from the files, a Settings page (library folders, tags, pictures, sound output, play history), and the video playlist beside the Videos list. The picture still plays in mpv's own window. | Retest |
 | Mon 23 Nov | Media Player (#222), fourth stage: video plays inside the window through libmpv, with an auto-hiding control bar, full screen, a graphics card switch, audio, subtitle, chapter and video track menus, subtitle files, delays and look, playback speed, A-B repeat and frame by frame. | Retest |
 | Mon 30 Nov | Media Player (#222): picture controls for video (shape, rotation including the turn a file asks for, brightness, contrast, saturation, gamma, hue, smooth interlaced video and scaling), and fixes from review. | Retest |
+| Mon 30 Nov | Media Player (#222): music pages. Browse by genre, year, composer and folder, album and artist pages, Listen Now shelves with "See all", and your own playlists in the sidebar. | Retest |
 
 ## Phase dates
 

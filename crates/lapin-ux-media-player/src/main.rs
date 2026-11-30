@@ -4,10 +4,13 @@
 //! window. Nothing is fetched from the network until the user plays an
 //! address or a station they added themselves.
 
+mod catalog;
 mod engine;
 mod library;
 mod mpris;
+mod pages;
 mod pick;
+mod playlists;
 mod settings;
 mod tags;
 mod video;
@@ -28,6 +31,11 @@ const STALE_SUBTITLE: &str = "Another file started playing, so that subtitle fil
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Section {
     ListenNow,
+    Genres,
+    Years,
+    Composers,
+    Folders,
+    RecentlyAdded,
     Artists,
     Albums,
     Songs,
@@ -40,19 +48,14 @@ enum Section {
 }
 
 impl Section {
-    const ALL: [Section; 8] = [
-        Section::ListenNow,
-        Section::Artists,
-        Section::Albums,
-        Section::Songs,
-        Section::Favourites,
-        Section::Videos,
-        Section::Radio,
-        Section::MadeForYou,
-    ];
     fn label(self) -> &'static str {
         match self {
             Section::ListenNow => "Listen Now",
+            Section::Genres => "Genres",
+            Section::Years => "Years",
+            Section::Composers => "Composers",
+            Section::Folders => "Folders",
+            Section::RecentlyAdded => "Recently Added",
             Section::Artists => "Artists",
             Section::Albums => "Albums",
             Section::Songs => "Songs",
@@ -66,6 +69,11 @@ impl Section {
     fn icon(self) -> &'static str {
         match self {
             Section::ListenNow => "media-playback-start-symbolic",
+            Section::Genres => "folder-music-symbolic",
+            Section::Years => "x-office-calendar-symbolic",
+            Section::Composers => "avatar-default-symbolic",
+            Section::Folders => "folder-symbolic",
+            Section::RecentlyAdded => "document-open-recent-symbolic",
             Section::Artists => "avatar-default-symbolic",
             Section::Albums => "media-optical-symbolic",
             Section::Songs => "audio-x-generic-symbolic",
@@ -162,6 +170,8 @@ enum Ask {
     ImportStations,
     ExportStations,
     LibraryFolder,
+    NewPlaylist,
+    RenamePlaylist(u64),
     /// A subtitle file, for the playback it was asked during.
     Subtitles(u64),
 }
@@ -176,6 +186,8 @@ impl Ask {
             Ask::ExportStations => "Save stations as (.json or .m3u)",
             Ask::LibraryFolder => "Folder to add to the library",
             Ask::Subtitles(_) => "Subtitle file (.srt, .ass, .vtt, .sub)",
+            Ask::NewPlaylist => "Name of the new playlist",
+            Ask::RenamePlaylist(_) => "New name for the playlist",
         }
     }
 }
@@ -346,6 +358,21 @@ enum Message {
     Do(Action),
     Show(Section),
     Search(String),
+    Open(pages::Page),
+    Back,
+    PlayShuffled(std::sync::Arc<Vec<Item>>),
+    /// Songs waiting for a playlist to be picked.
+    AddToPlaylist(Vec<playlists::Song>),
+    AddTo(u64),
+    AddToNew,
+    CancelAdd,
+    NewPlaylist,
+    RenamePlaylist(u64),
+    AskDeletePlaylist(u64),
+    DeletePlaylist(u64),
+    KeepPlaylist,
+    MoveSong(u64, usize, bool),
+    RemoveSong(u64, usize),
     /// The list is shared, so building a row does not copy the whole queue.
     PlayList(std::sync::Arc<Vec<Item>>, usize),
     PlayStation(usize),
@@ -423,6 +450,17 @@ struct App {
     pending_device: Option<String>,
     mini: bool,
     shuffle: bool,
+    /// Pages opened on top of the section, newest last.
+    pages: Vec<pages::Page>,
+    /// The scanned files grouped into albums, artists and the Browse lists.
+    catalog: catalog::Catalog,
+    playlists: playlists::Playlists,
+    /// The playlists file could not be read, so it is never written over.
+    playlists_error: Option<String>,
+    /// When each local file was last played, in seconds since 1970.
+    played: std::collections::HashMap<String, u64>,
+    adding: Option<Vec<playlists::Song>>,
+    confirm_delete: Option<u64>,
     repeat: Repeat,
     now: Now,
     volume: f64,
@@ -519,6 +557,14 @@ fn favourites_path() -> PathBuf {
     engine::config_dir().join("favourites.json")
 }
 
+fn playlists_path() -> PathBuf {
+    engine::config_dir().join("playlists.json")
+}
+
+fn played_path() -> PathBuf {
+    engine::config_dir().join("played.json")
+}
+
 /// Where a queue item goes while the two engines may still be starting.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Route {
@@ -595,7 +641,7 @@ impl App {
         };
         if use_video {
             // wherever the video was started from, show where its picture is
-            self.section = Section::Videos;
+            self.show_section(Section::Videos);
         }
         if use_video != self.video_on {
             // the other engine stops, and its last events are ignored from here on
@@ -621,11 +667,14 @@ impl App {
         // Only files on this computer are counted; an address typed in or a
         // station is never written to disk.
         if count && !item.stream {
+            let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+            self.played.insert(item.target.clone(), now);
             *self.plays.entry(item.target).or_insert(0) += 1;
             if let Some(dir) = plays_path().parent() {
                 let _ = std::fs::create_dir_all(dir);
             }
             let _ = std::fs::write(plays_path(), serde_json::to_string(&self.plays).unwrap_or_default());
+            let _ = std::fs::write(played_path(), serde_json::to_string(&self.played).unwrap_or_default());
         }
     }
 
@@ -650,7 +699,7 @@ impl App {
         let starting = if self.video_failed {
             "The player engine is still starting."
         } else {
-            self.section = Section::Videos;
+            self.show_section(Section::Videos);
             "The video engine is starting."
         };
         self.notice = Some(starting.into());
@@ -669,7 +718,7 @@ impl App {
         self.fail_streak = 0;
         self.play_index(at);
         if self.video_on {
-            self.section = Section::Videos;
+            self.show_section(Section::Videos);
         }
     }
 
@@ -971,7 +1020,7 @@ impl App {
                 return cosmic::iced::exit();
             }
             Action::AddStation => {
-                self.section = Section::Radio;
+                self.show_section(Section::Radio);
                 self.new_station = Some(Default::default());
             }
             Action::PlayPause => {
@@ -1021,7 +1070,7 @@ impl App {
                     return cosmic::iced::window::resize(id, size);
                 }
             }
-            Action::Show(s) => self.section = s,
+            Action::Show(s) => self.show_section(s),
             Action::Back10 => send(&|e| e.seek_by(-10.0)),
             Action::Fwd10 => send(&|e| e.seek_by(10.0)),
             Action::Faster => send(&|e| e.command(vec![json!("multiply"), json!("speed"), json!(1.1)])),
@@ -1055,14 +1104,14 @@ impl App {
         Task::none()
     }
 
-    /// The playlist that opens beside the video list while a video plays.
     /// The lines shown under the transport bar.
     fn messages(&self) -> impl Iterator<Item = &String> {
         self.problem.as_ref().or(self.notice.as_ref()).into_iter().chain(self.fallback.as_ref())
     }
 
+    /// Whether the playlist opens beside the video list while a video plays.
     fn inline_queue(&self) -> bool {
-        self.section == Section::Videos && self.now.has_video && !self.show_queue && !self.hide_video_queue && !self.queue.is_empty()
+        self.pages.is_empty() && self.section == Section::Videos && self.now.has_video && !self.show_queue && !self.hide_video_queue && !self.queue.is_empty()
     }
 
     fn set_volume(&mut self, v: f64) {
@@ -1240,8 +1289,15 @@ impl App {
         if value.is_empty() {
             return;
         }
+        // names, not paths
+        match kind {
+            Ask::NewPlaylist => return self.create_playlist(&value),
+            Ask::RenamePlaylist(id) => return self.rename_playlist(id, &value),
+            _ => {}
+        }
         let path = expand_tilde(&open_target(&value));
         match kind {
+            Ask::NewPlaylist | Ask::RenamePlaylist(_) => {}
             Ask::LibraryFolder => self.add_library_folder(&path.to_string_lossy()),
             Ask::Subtitles(playback) if playback != self.playback => self.notice = Some(STALE_SUBTITLE.into()),
             Ask::Subtitles(_) => match (&self.video, path.is_file()) {
@@ -1452,88 +1508,32 @@ impl App {
         container(lapin_ux_ui::a11y::group("Playback controls", bar)).padding([6, 12]).width(Length::Fill).into()
     }
 
-    fn sidebar(&self) -> Element<'_, Message> {
-        let mut nav = column::with_capacity(12).spacing(2);
-        nav = nav.push(text_input::search_input("Search", &self.search).on_input(Message::Search).on_clear(Message::Search(String::new())));
-        for s in Section::ALL {
-            if s == Section::Artists {
-                nav = nav.push(container(text::caption("Library")).padding([8, 12, 2, 12]));
+    /// The section picked in the sidebar, when no page is open over it.
+    fn section_view(&self) -> Element<'_, Message> {
+        match self.section {
+            Section::Videos => {
+                if self.video_on {
+                    // the picture, with the playlist beside it
+                    let mut r = row::with_capacity(2).push(container(self.video_page()).width(Length::Fill).height(Length::Fill));
+                    if self.inline_queue() {
+                        r = r.push(self.queue_panel());
+                    }
+                    r.into()
+                } else {
+                    let list = self.track_rows(self.visible_tracks(Kind::Video));
+                    // without the in-window player the picture is in mpv's own window
+                    if self.inline_queue() {
+                        row::with_capacity(2).push(container(list).width(Length::Fill)).push(self.queue_panel()).into()
+                    } else {
+                        list
+                    }
+                }
             }
-            let content = row::with_capacity(2).spacing(12).align_y(Alignment::Center).push(icon::from_name(s.icon()).size(16)).push(text::body(s.label()));
-            nav = nav.push(button::custom(content).width(Length::Fill).padding([8, 12]).class(lapin_ux_ui::nav_item(self.section == s)).on_press(Message::Show(s)));
+            Section::Radio => self.radio(),
+            Section::MadeForYou => self.made_for_you(),
+            Section::Settings => self.settings_page(),
+            _ => self.library_section(),
         }
-        let s = Section::Settings;
-        let content = row::with_capacity(2).spacing(12).align_y(Alignment::Center).push(icon::from_name(s.icon()).size(16)).push(text::body(s.label()));
-        let gear = button::custom(content).width(Length::Fill).padding([8, 12]).class(lapin_ux_ui::nav_item(self.section == s)).on_press(Message::Show(s));
-        let page = column::with_capacity(2).push(scrollable(nav).height(Length::Fill)).push(gear);
-        container(lapin_ux_ui::a11y::group("Library", page)).width(Length::Fixed(230.0)).padding(8).into()
-    }
-
-    fn visible_tracks(&self, kind: Kind) -> Vec<&Track> {
-        self.tracks.iter().filter(|t| t.kind == kind && library::matches(t, &self.search)).collect()
-    }
-
-    fn track_rows(&self, tracks: Vec<&Track>) -> Element<'_, Message> {
-        if tracks.is_empty() {
-            return self.empty(if self.scanning { "Looking for your music and videos..." } else { "Nothing here yet. Put music in your Music folder or videos in Videos, or use File > Open." });
-        }
-        let items: std::sync::Arc<Vec<Item>> = std::sync::Arc::new(tracks.iter().map(|t| Item::from(*t)).collect());
-        let mut col = column::with_capacity(tracks.len()).spacing(2);
-        for (i, t) in tracks.iter().enumerate() {
-            let sub = if t.artist.is_empty() { String::new() } else { format!("{} - {}", t.artist, t.album).trim_end_matches(" - ").to_string() };
-            let content = row::with_capacity(3)
-                .spacing(12)
-                .align_y(Alignment::Center)
-                .push(icon::from_name(if t.kind == Kind::Video { "video-x-generic-symbolic" } else { "audio-x-generic-symbolic" }).size(16))
-                .push(text::body(t.title.clone()).width(Length::FillPortion(3)))
-                .push(text::caption(sub).width(Length::FillPortion(2)));
-            let key = t.path.to_string_lossy().into_owned();
-            let fav = self.favourites.contains(&key);
-            let play = button::custom(content).width(Length::Fill).padding([6, 12]).class(lapin_ux_ui::nav_item(self.queue.get(self.index.unwrap_or(usize::MAX)).is_some_and(|q| q.target == items[i].target))).on_press(Message::PlayList(items.clone(), i));
-            let star = button::icon(icon::from_name(if fav { "starred-symbolic" } else { "non-starred-symbolic" })).name(if fav { "Remove from favourites" } else { "Add to favourites" }).on_press(Message::ToggleFavourite(key));
-            col = col.push(row::with_capacity(2).spacing(4).align_y(Alignment::Center).push(play).push(star));
-        }
-        scrollable(col).height(Length::Fill).into()
-    }
-
-    fn empty(&self, msg: &str) -> Element<'_, Message> {
-        container(text::body(msg.to_string())).center(Length::Fill).into()
-    }
-
-    /// Shelf of cover cards: one card per artist or album. A card plays everything in it.
-    fn shelf(&self, by_album: bool) -> Element<'_, Message> {
-        let audio = self.visible_tracks(Kind::Audio);
-        let mut groups: Vec<(String, String, Vec<&Track>)> = Vec::new();
-        for t in audio {
-            let key = if by_album { t.album.clone() } else { t.artist.clone() };
-            if key.is_empty() {
-                continue;
-            }
-            match groups.iter_mut().find(|g| g.0 == key) {
-                Some(g) => g.2.push(t),
-                None => groups.push((key, if by_album { t.artist.clone() } else { String::new() }, vec![t])),
-            }
-        }
-        if groups.is_empty() {
-            return self.empty(if self.scanning { "Looking for your music..." } else { "No music found yet. Put music in your Music folder, in folders named Artist/Album." });
-        }
-        let mut cards: Vec<Element<'_, Message>> = Vec::new();
-        for (name, sub, tracks) in groups {
-            let items: Vec<Item> = tracks.iter().map(|t| Item::from(*t)).collect();
-            let cover = if by_album && self.settings.show_covers { tracks.first().and_then(|t| t.path.parent()).and_then(|d| self.covers.get(d)) } else { None };
-            let picture: Element<'_, Message> = match cover {
-                Some(h) => container(widget::image(h.clone()).width(Length::Fixed(150.0)).height(Length::Fixed(150.0))).class(theme::Container::Card).into(),
-                None => container(icon::from_name(if by_album { "media-optical-symbolic" } else { "avatar-default-symbolic" }).size(64)).center_x(Length::Fixed(150.0)).padding([24, 0]).class(theme::Container::Card).into(),
-            };
-            let face = column::with_capacity(3)
-                .spacing(6)
-                .align_x(Alignment::Center)
-                .push(picture)
-                .push(text::body(name).width(Length::Fixed(150.0)))
-                .push(text::caption(sub).width(Length::Fixed(150.0)));
-            cards.push(button::custom(face).padding(4).class(theme::Button::Text).on_press(Message::PlayList(std::sync::Arc::new(items), 0)).into());
-        }
-        scrollable(container(widget::flex_row(cards).row_spacing(12).column_spacing(12)).padding(16)).height(Length::Fill).into()
     }
 
     fn radio(&self) -> Element<'_, Message> {
@@ -1571,31 +1571,6 @@ impl App {
                 .push(button::icon(icon::from_name(if s.favourite { "starred-symbolic" } else { "non-starred-symbolic" })).name("Favourite").on_press(Message::StationFavourite(i)))
                 .push(button::icon(icon::from_name("edit-delete-symbolic")).name("Delete station").on_press(Message::StationDelete(i)));
             col = col.push(line);
-        }
-        scrollable(col).height(Length::Fill).into()
-    }
-
-    fn listen_now(&self) -> Element<'_, Message> {
-        let mut col = column::with_capacity(4).spacing(12).padding(16);
-        let recent: Vec<&Track> = {
-            let mut v: Vec<&Track> = self.tracks.iter().filter(|t| t.kind == Kind::Audio && library::matches(t, &self.search)).collect();
-            v.sort_by_key(|t| std::cmp::Reverse(self.plays.get(&t.path.to_string_lossy().into_owned()).copied().unwrap_or(0)));
-            v.truncate(30);
-            v
-        };
-        let favs: Vec<(usize, &Station)> = self.stations.iter().enumerate().filter(|(_, s)| s.favourite).collect();
-        if recent.is_empty() && favs.is_empty() {
-            return self.empty(if self.scanning { "Looking for your music..." } else { "Welcome. Put music in your Music folder, add a radio station, or use File > Open." });
-        }
-        if !favs.is_empty() {
-            col = col.push(text::title3("Favourite stations"));
-            for (i, s) in favs {
-                col = col.push(button::custom(row::with_capacity(2).spacing(12).push(icon::from_name("network-wireless-symbolic").size(16)).push(text::body(s.name.clone()))).width(Length::Fill).padding([6, 12]).class(lapin_ux_ui::nav_item(false)).on_press(Message::PlayStation(i)));
-            }
-        }
-        if !recent.is_empty() {
-            col = col.push(text::title3("Your music"));
-            col = col.push(container(self.track_rows(recent)).height(Length::Fixed(360.0)));
         }
         scrollable(col).height(Length::Fill).into()
     }
@@ -1999,11 +1974,36 @@ impl App {
                 self.menu = None;
                 return self.do_action(a);
             }
-            Message::Show(s) => self.section = s,
+            Message::Show(s) => self.show_section(s),
+            Message::Open(page) => self.open_page(page),
+            Message::Back => self.go_back(),
+            Message::PlayShuffled(items) => {
+                self.shuffle = true;
+                let first = pseudo_random(items.len().max(1));
+                self.play_list(items.as_ref().clone(), first);
+            }
+            Message::AddToPlaylist(songs) => self.adding = Some(songs),
+            Message::AddTo(id) => self.add_to_playlist(id),
+            Message::AddToNew => self.ask = Some((Ask::NewPlaylist, String::new())),
+            Message::CancelAdd => self.adding = None,
+            Message::NewPlaylist => {
+                self.adding = None;
+                self.ask = Some((Ask::NewPlaylist, String::new()));
+            }
+            Message::RenamePlaylist(id) => {
+                if let Some(name) = self.playlists.get(id).map(|p| p.name.clone()) {
+                    self.ask = Some((Ask::RenamePlaylist(id), name));
+                }
+            }
+            Message::AskDeletePlaylist(id) => self.confirm_delete = Some(id),
+            Message::DeletePlaylist(id) => self.delete_playlist(id),
+            Message::KeepPlaylist => self.confirm_delete = None,
+            Message::MoveSong(id, at, up) => self.change_playlists(|p| p.move_song(id, at, up)),
+            Message::RemoveSong(id, at) => self.change_playlists(|p| p.remove_song(id, at)),
             Message::Search(s) => {
                 self.search = s;
-                if matches!(self.section, Section::ListenNow | Section::MadeForYou) {
-                    self.section = Section::Songs;
+                if !self.search.is_empty() && (!self.pages.is_empty() || matches!(self.section, Section::ListenNow | Section::MadeForYou)) {
+                    self.show_section(Section::Songs);
                 }
             }
             Message::PlayList(items, i) => self.play_list(items.as_ref().clone(), i),
@@ -2043,12 +2043,14 @@ impl App {
                     self.notice = Some(format!("{skipped} folder{} or file{} in the library folders could not be read, so some items may be missing.", if skipped == 1 { "" } else { "s" }, if skipped == 1 { "" } else { "s" }));
                 }
                 let next = self.enrich(&t);
+                self.catalog = catalog::Catalog::build(&t);
                 self.tracks = t;
                 return next;
             }
             Message::Tagged(id, t) => {
                 // an empty answer means the reader failed: keep the names from the folders
                 if id == self.scan_id && !t.is_empty() {
+                    self.catalog = catalog::Catalog::build(&t);
                     self.tracks = t;
                 }
             }
@@ -2096,9 +2098,12 @@ impl App {
             Message::Rescan => return self.start_scan(),
             Message::ResetPlays => {
                 self.plays.clear();
-                if let Err(e) = std::fs::remove_file(plays_path()) {
-                    if e.kind() != std::io::ErrorKind::NotFound {
-                        self.notice = Some("The play history could not be cleared.".into());
+                self.played.clear();
+                for file in [plays_path(), played_path()] {
+                    if let Err(e) = std::fs::remove_file(file) {
+                        if e.kind() != std::io::ErrorKind::NotFound {
+                            self.notice = Some("The play history could not be cleared.".into());
+                        }
                     }
                 }
             }
@@ -2119,7 +2124,12 @@ impl App {
                     return self.start_scan();
                 }
             }
-            Message::AskCancel => self.ask = None,
+            Message::AskCancel => {
+                if matches!(self.ask, Some((Ask::NewPlaylist, _))) {
+                    self.adding = None;
+                }
+                self.ask = None;
+            }
             Message::StationName(s) => {
                 if let Some(f) = &mut self.new_station {
                     f.0 = s;
@@ -2274,11 +2284,29 @@ impl cosmic::Application for App {
             rotation: 0,
             frame_rotation: 0,
             track_rotation: 0,
+            pages: Vec::new(),
+            catalog: Default::default(),
+            playlists: Default::default(),
+            playlists_error: None,
+            played: std::fs::read_to_string(played_path())
+                .ok()
+                .and_then(|t| serde_json::from_str::<std::collections::HashMap<String, u64>>(&t).ok())
+                .map(|m| m.into_iter().filter(|(k, _)| !k.contains("://")).collect())
+                .unwrap_or_default(),
+            adding: None,
+            confirm_delete: None,
             colours: [0; 5],
             sent_filter: Some(String::new()),
             filter_seq: 0,
             tune: TUNES.map(video::Tune::default_value),
         };
+        match playlists::Playlists::load(&playlists_path()) {
+            Ok(list) => app.playlists = list,
+            Err(why) => {
+                app.notice = Some(format!("Your playlists could not be read ({why}). They are left as they are."));
+                app.playlists_error = Some(why);
+            }
+        }
         match library::load_stations() {
             Ok(list) => app.stations = list,
             Err(why) => {
@@ -2346,33 +2374,9 @@ impl cosmic::Application for App {
             }
             return container(lapin_ux_ui::a11y::group("Mini player", page.push(container(back).padding([0, 16, 6, 16])))).width(Length::Fill).height(Length::Fill).into();
         }
-        let body: Element<'_, Message> = match self.section {
-            Section::ListenNow => self.listen_now(),
-            Section::Artists => self.shelf(false),
-            Section::Albums => self.shelf(true),
-            Section::Songs => self.track_rows(self.visible_tracks(Kind::Audio)),
-            Section::Favourites => self.track_rows(self.tracks.iter().filter(|t| self.favourites.contains(&t.path.to_string_lossy().into_owned()) && library::matches(t, &self.search)).collect()),
-            Section::Videos => {
-                if self.video_on {
-                    // the picture, with the playlist beside it
-                    let mut r = row::with_capacity(2).push(container(self.video_page()).width(Length::Fill).height(Length::Fill));
-                    if self.inline_queue() {
-                        r = r.push(self.queue_panel());
-                    }
-                    r.into()
-                } else {
-                    let list = self.track_rows(self.visible_tracks(Kind::Video));
-                    // without the in-window player the picture is in mpv's own window
-                    if self.inline_queue() {
-                        row::with_capacity(2).push(container(list).width(Length::Fill)).push(self.queue_panel()).into()
-                    } else {
-                        list
-                    }
-                }
-            }
-            Section::Radio => self.radio(),
-            Section::MadeForYou => self.made_for_you(),
-            Section::Settings => self.settings_page(),
+        let body = match self.pages.last() {
+            Some(page) => self.page_view(page),
+            None => self.section_view(),
         };
         let mut main = row::with_capacity(3).push(self.sidebar()).push(container(body).width(Length::Fill).height(Length::Fill));
         if self.show_queue {
@@ -2393,6 +2397,11 @@ impl cosmic::Application for App {
                 .push(button::suggested("OK").on_press(Message::AskSubmit))
                 .push(button::standard("Cancel").on_press(Message::AskCancel));
             page = page.push(container(ask).padding([4, 16]));
+        }
+        if self.ask.is_none() {
+            if let Some(bar) = self.add_bar() {
+                page = page.push(bar);
+            }
         }
         if self.about {
             page = page.push(container(text::caption("Lapin Media Player. Plays through mpv (GPL-2.0-or-later) and FFmpeg. Everything stays on this computer.")).padding([4, 16]));
@@ -2487,6 +2496,67 @@ mod tests {
 
     fn app(start: Vec<String>) -> App {
         <App as cosmic::Application>::init(Core::default(), start).0
+    }
+
+    #[test]
+    fn every_music_page_builds_and_back_returns() {
+        let mut app = app(Vec::new());
+        app.playlists = Default::default();
+        let id = app.playlists.create("Road");
+        let track = library::Track {
+            path: "/music/a/one.mp3".into(),
+            title: "One".into(),
+            artist: "Someone".into(),
+            album: "First".into(),
+            kind: Kind::Audio,
+            added: 1,
+            meta: library::Meta { genre: "Rock".into(), composer: "Writer".into(), year: 2001, ..Default::default() },
+        };
+        app.playlists.add(id, &[playlists::Song { title: "One".into(), artist: String::new(), target: "/music/a/one.mp3".into(), video: false }]);
+        app.played.insert("/music/a/one.mp3".into(), 5);
+        app.catalog = catalog::Catalog::build(std::slice::from_ref(&track));
+        app.tracks = vec![track];
+        for s in [
+            Section::ListenNow,
+            Section::Genres,
+            Section::Years,
+            Section::Composers,
+            Section::Folders,
+            Section::Radio,
+            Section::RecentlyAdded,
+            Section::Artists,
+            Section::Albums,
+            Section::Songs,
+            Section::Favourites,
+            Section::Videos,
+            Section::MadeForYou,
+            Section::Settings,
+        ] {
+            app.show_section(s);
+            drop(<App as cosmic::Application>::view(&app));
+        }
+        app.show_section(Section::Albums);
+        let album = app.catalog.albums[0].key.clone();
+        let pages = [
+            pages::Page::Album(album),
+            pages::Page::Artist("Someone".into()),
+            pages::Page::Genre("Rock".into()),
+            pages::Page::Year(2001),
+            pages::Page::Composer("Writer".into()),
+            pages::Page::Folder("/music/a".into()),
+            pages::Page::RecentlyPlayed,
+            pages::Page::TopPicks,
+            pages::Page::Playlist(id),
+        ];
+        for page in pages {
+            app.open_page(page);
+            drop(<App as cosmic::Application>::view(&app));
+        }
+        app.go_back();
+        assert!(app.pages.is_empty());
+        app.open_page(pages::Page::TopPicks);
+        app.show_section(Section::Songs);
+        assert!(app.pages.is_empty());
     }
 
     #[test]
