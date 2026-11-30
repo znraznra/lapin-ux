@@ -49,33 +49,56 @@ pub struct Catalog {
 }
 
 /// "CD1", "Disc 2", "disk-3": a folder that is one disc of the album above it.
-fn is_disc_folder(name: &str) -> bool {
+fn disc_folder(name: &str) -> Option<u32> {
     let name = name.to_lowercase();
-    ["disc", "disk", "cd"].iter().find_map(|p| name.strip_prefix(p)).is_some_and(|rest| {
-        let rest = rest.trim_start_matches([' ', '-', '_']);
-        !rest.is_empty() && rest.chars().all(|c| c.is_ascii_digit())
-    })
+    let rest = ["disc", "disk", "cd"].iter().find_map(|p| name.strip_prefix(p))?;
+    let rest = rest.trim_start_matches([' ', '-', '_']);
+    if rest.is_empty() || !rest.chars().all(|c| c.is_ascii_digit()) {
+        return None;
+    }
+    Some(rest.parse().unwrap_or(u32::MAX))
+}
+
+fn folder_name(dir: &Path) -> Option<&str> {
+    dir.file_name().and_then(|n| n.to_str())
 }
 
 fn album_folder(path: &Path) -> PathBuf {
     let dir = path.parent().unwrap_or(path);
-    match dir.file_name().and_then(|n| n.to_str()) {
-        Some(n) if is_disc_folder(n) => dir.parent().unwrap_or(dir).to_path_buf(),
-        _ => dir.to_path_buf(),
+    match folder_name(dir).and_then(disc_folder) {
+        Some(_) => dir.parent().unwrap_or(dir).to_path_buf(),
+        None => dir.to_path_buf(),
     }
 }
 
+/// The disc a song is on: its tag, or else the disc folder it is in.
+fn disc_of(t: &Track) -> u32 {
+    if t.meta.disc > 0 {
+        return t.meta.disc;
+    }
+    t.path.parent().and_then(folder_name).and_then(disc_folder).unwrap_or(0)
+}
+
+/// The order of one album's songs: disc, then number. Folders only decide
+/// between songs the numbers leave level.
+fn within_album(t: &Track) -> (u32, u32, PathBuf) {
+    (disc_of(t), t.meta.number, t.path.clone())
+}
+
 /// Album by album, and each album in the order it is meant to be heard.
-fn sort_songs(tracks: &[Track], songs: &mut [usize]) {
+/// Songs that are on no album come first, folder by folder.
+fn sort_songs(tracks: &[Track], places: &HashMap<usize, usize>, songs: &mut [usize]) {
     songs.sort_by_cached_key(|&i| {
         let t = &tracks[i];
-        (t.album.to_lowercase(), album_folder(&t.path), t.meta.disc, t.path.parent().map(Path::to_path_buf), t.meta.number, t.path.clone())
+        let place = places.get(&i).copied();
+        let folder = if place.is_none() { album_folder(&t.path) } else { PathBuf::new() };
+        (place, folder, within_album(t))
     });
 }
 
 /// Groups by name without regard to case; the first spelling met is shown.
 /// A song with several `;` separated names is listed under each.
-fn group_by<'a>(tracks: &'a [Track], music: &[usize], names: impl Fn(&'a Track) -> Vec<&'a str>) -> Vec<Group> {
+fn group_by<'a>(tracks: &'a [Track], music: &[usize], places: &HashMap<usize, usize>, names: impl Fn(&'a Track) -> Vec<&'a str>) -> Vec<Group> {
     let mut map: BTreeMap<String, Group> = BTreeMap::new();
     for &i in music {
         for name in names(&tracks[i]) {
@@ -90,7 +113,7 @@ fn group_by<'a>(tracks: &'a [Track], music: &[usize], names: impl Fn(&'a Track) 
         }
     }
     let mut out: Vec<Group> = map.into_values().collect();
-    out.iter_mut().for_each(|g| sort_songs(tracks, &mut g.tracks));
+    out.iter_mut().for_each(|g| sort_songs(tracks, places, &mut g.tracks));
     out
 }
 
@@ -106,17 +129,34 @@ fn albums(tracks: &[Track], music: &[usize]) -> Vec<Album> {
     }
     let mut map: BTreeMap<AlbumKey, Vec<usize>> = BTreeMap::new();
     for ((name, folder), songs) in folders {
-        let tagged = songs.iter().map(|&i| &tracks[i].meta.album_artist).find(|a| !a.is_empty());
-        let key = match tagged {
-            Some(artist) => AlbumKey { name: name.to_string(), artist: artist.clone(), folder: PathBuf::new() },
-            None => AlbumKey { name: name.to_string(), artist: String::new(), folder },
-        };
-        map.entry(key).or_default().extend(songs);
+        // The album artists the folder names, each as first spelled.
+        let mut artists: BTreeMap<String, &str> = BTreeMap::new();
+        for &i in &songs {
+            let artist = tracks[i].meta.album_artist.as_str();
+            if !artist.is_empty() {
+                artists.entry(artist.to_lowercase()).or_insert(artist);
+            }
+        }
+        for i in songs {
+            // A song without the tag joins the only album artist there is.
+            // With several to choose from it stays with its folder.
+            let tag = tracks[i].meta.album_artist.to_lowercase();
+            let artist = match artists.get(&tag) {
+                Some(artist) => Some(*artist),
+                None if artists.len() == 1 => artists.values().next().copied(),
+                None => None,
+            };
+            let key = match artist {
+                Some(artist) => AlbumKey { name: name.to_string(), artist: artist.to_string(), folder: PathBuf::new() },
+                None => AlbumKey { name: name.to_string(), artist: String::new(), folder: folder.clone() },
+            };
+            map.entry(key).or_default().push(i);
+        }
     }
     let mut out: Vec<Album> = map
         .into_iter()
         .map(|(key, mut songs)| {
-            sort_songs(tracks, &mut songs);
+            songs.sort_by_cached_key(|&i| within_album(&tracks[i]));
             let artist = if !key.artist.is_empty() {
                 key.artist.clone()
             } else {
@@ -128,13 +168,16 @@ fn albums(tracks: &[Track], music: &[usize]) -> Vec<Album> {
             Album { key, artist, year, added, tracks: songs }
         })
         .collect();
-    out.sort_by_cached_key(|a| (a.key.name.to_lowercase(), a.artist.to_lowercase()));
+    out.sort_by_cached_key(|a| (a.key.name.to_lowercase(), a.artist.to_lowercase(), a.key.folder.clone()));
     out
 }
 
 impl Catalog {
     pub fn build(tracks: &[Track]) -> Self {
         let music: Vec<usize> = (0..tracks.len()).filter(|&i| tracks[i].kind == Kind::Audio).collect();
+        let albums = albums(tracks, &music);
+        // Where each song's album comes in the list of albums.
+        let places: HashMap<usize, usize> = albums.iter().enumerate().flat_map(|(at, a)| a.tracks.iter().map(move |&i| (i, at))).collect();
         let mut years: BTreeMap<u32, Vec<usize>> = BTreeMap::new();
         for &i in &music {
             if tracks[i].meta.year > 0 {
@@ -145,24 +188,37 @@ impl Catalog {
             .into_iter()
             .rev()
             .map(|(year, mut songs)| {
-                sort_songs(tracks, &mut songs);
+                sort_songs(tracks, &places, &mut songs);
                 Group { name: year.to_string(), tracks: songs }
             })
             .collect();
         let mut recent = music.clone();
         recent.sort_by_key(|&i| std::cmp::Reverse(tracks[i].added));
         Catalog {
-            albums: albums(tracks, &music),
-            artists: group_by(tracks, &music, |t| vec![t.artist.as_str()]),
-            genres: group_by(tracks, &music, |t| t.meta.genre.split(';').collect()),
+            artists: group_by(tracks, &music, &places, |t| vec![t.artist.as_str()]),
+            genres: group_by(tracks, &music, &places, |t| t.meta.genre.split(';').collect()),
             years,
-            composers: group_by(tracks, &music, |t| t.meta.composer.split(';').collect()),
+            composers: group_by(tracks, &music, &places, |t| t.meta.composer.split(';').collect()),
+            albums,
             recent,
         }
     }
 
     pub fn album(&self, key: &AlbumKey) -> Option<&Album> {
         self.albums.iter().find(|a| a.key == *key)
+    }
+
+    /// The album holding most of these files. It follows an album through a
+    /// rebuild that changed the name or artist it goes by.
+    pub fn album_holding(&self, tracks: &[Track], files: &HashSet<&Path>) -> Option<&Album> {
+        self.albums
+            .iter()
+            .map(|a| (a.tracks.iter().filter(|&&i| files.contains(tracks[i].path.as_path())).count(), a))
+            .filter(|(held, _)| *held > 0)
+            // the first of the albums that hold as many
+            .rev()
+            .max_by_key(|(held, _)| *held)
+            .map(|(_, a)| a)
     }
 
     /// Albums that hold at least one of these songs, in album order.
@@ -253,6 +309,7 @@ mod tests {
         let mut tracks = vec![song("/m/x/Mix/b.mp3"), song("/m/x/Mix/a.mp3"), song("/m/y/Mix/c.mp3")];
         for t in &mut tracks {
             t.album = "Mix".into();
+            t.artist = "x".into();
         }
         tracks[0].meta.album_artist = "Group".into();
         tracks[0].meta.number = 1;
@@ -262,14 +319,42 @@ mod tests {
         let c = Catalog::build(&tracks);
         assert_eq!(c.albums.len(), 1);
         assert_eq!(c.albums[0].artist, "Group");
-        // one album from two folders: folders first, then the numbers
+        // one album from two folders: the numbers order it, not the folders
         assert_eq!(names(&tracks, &c.albums[0].tracks), ["b", "a", "c"]);
+        tracks[2].meta.number = 1;
+        tracks[0].meta.number = 3;
+        let c = Catalog::build(&tracks);
+        assert_eq!(names(&tracks, &c.albums[0].tracks), ["c", "a", "b"]);
+        assert_eq!(names(&tracks, &c.artists[0].tracks), names(&tracks, &c.albums[0].tracks));
+        tracks[2].meta.disc = 2;
+        let c = Catalog::build(&tracks);
+        assert_eq!(names(&tracks, &c.albums[0].tracks), ["a", "b", "c"]);
+        tracks[2].meta.disc = 0;
         tracks[0].meta.album_artist.clear();
         tracks[2].meta.album_artist.clear();
         tracks[1].artist = "someone else".into();
         let c = Catalog::build(&tracks);
         assert_eq!(c.albums.len(), 2);
         assert_eq!(c.albums[0].artist, "Various artists");
+    }
+
+    #[test]
+    fn two_album_artists_in_one_folder_are_two_albums() {
+        let mut tracks = vec![song("/m/x/Hits/a.mp3"), song("/m/x/Hits/b.mp3"), song("/m/x/Hits/c.mp3")];
+        tracks[0].meta.album_artist = "A".into();
+        tracks[1].meta.album_artist = "B".into();
+        let c = Catalog::build(&tracks);
+        let albums: Vec<_> = c.albums.iter().map(|a| (a.key.artist.as_str(), names(&tracks, &a.tracks))).collect();
+        // the untagged song could be either's, so it stays with the folder
+        assert_eq!(albums.len(), 3);
+        assert!(albums.contains(&("A", vec!["a".to_string()])));
+        assert!(albums.contains(&("B", vec!["b".to_string()])));
+        assert!(albums.contains(&("", vec!["c".to_string()])));
+        tracks[1].meta.album_artist = "a".into();
+        let c = Catalog::build(&tracks);
+        assert_eq!(c.albums.len(), 1);
+        assert_eq!(c.albums[0].artist, "A");
+        assert_eq!(c.albums[0].tracks.len(), 3);
     }
 
     #[test]
@@ -290,8 +375,8 @@ mod tests {
 
     #[test]
     fn disc_folders_are_recognised() {
-        assert!(is_disc_folder("CD1") && is_disc_folder("Disc 2") && is_disc_folder("disk-03"));
-        assert!(!is_disc_folder("CD") && !is_disc_folder("Discovery") && !is_disc_folder("cdx 1"));
+        assert_eq!([disc_folder("CD1"), disc_folder("Disc 2"), disc_folder("disk-03")], [Some(1), Some(2), Some(3)]);
+        assert_eq!([disc_folder("CD"), disc_folder("Discovery"), disc_folder("cdx 1")], [None; 3]);
     }
 
     #[test]

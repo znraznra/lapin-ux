@@ -21,7 +21,7 @@ When libmpv cannot start, video falls back to this process and opens in mpv's ow
 ## Music pages
 
 - Listen Now has shelves for Top Picks, Recently Played and Recently Added. "See all" opens the whole list, and Back returns.
-- Albums, artists, genres, years, composers and folders each open their own page with Play, Shuffle and Add to playlist. Albums are grouped by album name and album artist, so two albums with the same name stay apart, and their songs are in disc and track order.
+- Albums, artists, genres, years, composers and folders each open their own page with Play, Shuffle and Add to playlist. Albums are grouped by album name and album artist, so two albums with the same name stay apart, also when their files share a folder. Their songs are in disc and track order; the disc comes from the tag, or from a disc folder such as CD1.
 - Playlists are listed in the sidebar. A playlist page plays, shuffles, renames and deletes it (deleting asks first), and moves or removes songs. Songs are added from a song row or a whole page. Playlists are kept in `playlists.json` in the player's folder; if that file cannot be read the player says so and does not write over it.
 - Genre, year, composer, album artist, disc and track number come from the tags. Without tags, or with tag reading switched off, those lists stay empty.
 - Searching shows matching songs.
@@ -38,7 +38,7 @@ The menu bar has File, Edit, Media, View, Controls, Playlist, Window and Help. T
 - If the stations file cannot be read, the player shows a notice and does not overwrite it; a missing file just means no stations yet.
 - Without `XDG_RUNTIME_DIR` the mpv socket lives in a private (0700) folder under the temp directory, removed on exit. mpv is stopped if it does not start in time.
 - Radio has no built-in stations. You add a name and a stream address, import `.m3u` or `.json`, and export both. No network call happens until you play a station or open a web address.
-- Play counts are kept in `~/.config/dev.lapinux.MediaPlayer/plays.json` and the time each file was last played in `played.json` beside it. They drive Listen Now and Made for You, and clearing the play history removes both. Stations are saved in the same folder, written atomically.
+- Play counts are kept in `~/.config/dev.lapinux.MediaPlayer/plays.json` and the time each file was last played in `played.json` beside it. They drive Listen Now and Made for You, and clearing the play history removes both. If they cannot be saved, the player says so. Stations are saved in the same folder, written atomically.
 - Icon-only buttons have accessible names and the surfaces are grouped with `lapin_ux_ui::a11y::group`.
 
 ## Media keys, MPRIS and sleep
