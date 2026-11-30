@@ -2981,6 +2981,7 @@ dependencies = [
  "lapin-ux-core",
  "lapin-ux-ui",
  "libcosmic",
+ "libloading",
  "libmpv2-sys",
  "serde",
  "serde_json",
@@ -2988,6 +2989,8 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "url",
+ "wayland-client",
+ "wayland-protocols",
  "zbus",
 ]
 

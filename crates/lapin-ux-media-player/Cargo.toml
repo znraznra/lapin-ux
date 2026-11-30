@@ -21,3 +21,8 @@ zbus.workspace = true
 libmpv2-sys = "4.0.1"
 # Checking station addresses from the radio directory
 url = "2.5.8"
+# Video straight from the graphics card: its libraries are loaded when first
+# used, and the compositor is asked whether it takes the buffers
+libloading = "0.8"
+wayland-client = "0.31"
+wayland-protocols = { version = "0.32", features = ["client", "unstable"] }

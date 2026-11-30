@@ -548,6 +548,8 @@ impl App {
         let s = &self.settings;
         let mut out = vec![
             toggle("Use the graphics card to play video", s.gpu_video, Message::Toggle(Switch::GpuVideo)),
+            toggle("Send video straight to the screen (experimental)", s.direct_video, Message::Toggle(Switch::DirectVideo)),
+            note("Needs the graphics card switch above. Turn it off if video looks wrong. While it works, Video scaling has no effect."),
             toggle("Smooth interlaced video", s.deinterlace, Message::Toggle(Switch::Deinterlace)),
             cycle_row("Video scaling", video::SCALINGS[video::scaling_index(&s.scaling)].0.to_string(), Message::CycleScaling),
             choice("Picture shape", video::ASPECTS[settings::index_of(&video::ASPECTS, &s.aspect)].0, Choice::Aspect),

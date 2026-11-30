@@ -7,6 +7,7 @@
 
 mod advanced;
 mod catalog;
+mod direct;
 mod engine;
 mod info;
 mod keys;
@@ -27,6 +28,7 @@ mod video;
 use std::path::{Path, PathBuf};
 
 use cosmic::app::{Settings, Task};
+use cosmic::iced::platform_specific::shell::subsurface_widget::Subsurface;
 use cosmic::iced::{Alignment, Length, Point, Size, Subscription};
 use cosmic::widget::{self, button, column, container, icon, row, scrollable, slider, text, text_input};
 use cosmic::{ApplicationExt, Core, Element, theme};
@@ -398,6 +400,7 @@ enum Switch {
     UseTags,
     ShowCovers,
     GpuVideo,
+    DirectVideo,
     Deinterlace,
 }
 
@@ -507,7 +510,11 @@ struct App {
     /// The queue from the command line starts once both engines have answered.
     begun: bool,
     /// Newest picture from the video engine.
-    frame: Option<widget::image::Handle>,
+    frame: Option<video::Picture>,
+    /// The video engine draws on the graphics card (the experimental setting).
+    direct: bool,
+    /// Set while in full screen, read by the video engine's thread.
+    full_flag: std::sync::Arc<std::sync::atomic::AtomicBool>,
     /// Size of the picture area in pixels, read by the video engine's thread.
     video_size: std::sync::Arc<std::sync::atomic::AtomicU64>,
     /// Last mouse move or key press while a video plays, for the control bar.
@@ -1018,10 +1025,11 @@ impl App {
                     self.engine_event(e);
                 }
             }
-            video::Out::Frame(h, _ticket) => {
+            video::Out::Direct(on) => self.direct = on,
+            video::Out::Frame(picture, _ticket) => {
                 // until the new file starts, a picture on its way belongs to the one before
                 if self.video_on && !self.awaiting_start {
-                    self.frame = Some(h);
+                    self.frame = Some(picture);
                 }
             }
         }
@@ -1053,6 +1061,9 @@ impl App {
             return Task::none();
         }
         self.fullscreen = on;
+        self.full_flag.store(on, std::sync::atomic::Ordering::Relaxed);
+        // the title bar has no place over a full-screen picture
+        self.core.window.show_headerbar = !on;
         self.last_activity = std::time::Instant::now();
         match self.core.main_window_id() {
             Some(id) => cosmic::iced::window::set_mode(id, if on { cosmic::iced::window::Mode::Fullscreen } else { cosmic::iced::window::Mode::Windowed }),
@@ -1330,9 +1341,22 @@ impl App {
         self.bar_menu = None;
     }
 
+    /// The picture is on a surface of its own below the window, so the window has to let it through.
+    fn surface_shown(&self) -> bool {
+        self.fullscreen && self.video_on && matches!(self.frame, Some(video::Picture::Surface(_)))
+    }
+
     /// Gives the video engine the turn and colour filter, when it differs from what it has.
     fn apply_filter(&mut self) {
         let Some(e) = &self.video else { return };
+        if self.direct {
+            // drawing on the graphics card, mpv turns and colours the picture itself
+            e.set("video-rotate", json!(self.rotation));
+            for (colour, value) in video::COLOURS.iter().zip(self.colours) {
+                e.set(colour.property(), json!(value));
+            }
+            return;
+        }
         let turn = video::picture_turn(video::file_turn(self.frame_rotation, self.track_rotation), self.rotation);
         let filter = video::picture_filter(turn, &self.colours);
         if self.sent_filter.as_ref() != Some(&filter) {
@@ -1679,13 +1703,24 @@ impl App {
         let audio = of_kind(engine::TrackKind::Audio);
         let subs = of_kind(engine::TrackKind::Subtitle);
         let videos = of_kind(engine::TrackKind::Video);
+        let surface = self.surface_shown();
         let picture = cosmic::widget::responsive(move |sz| {
             size.store(video::pack_size(sz.width as u32, sz.height as u32), std::sync::atomic::Ordering::Relaxed);
             let inner: Element<'_, Message> = match &frame {
-                Some(h) => widget::image(h.clone()).width(Length::Fill).height(Length::Fill).content_fit(cosmic::iced::ContentFit::Contain).into(),
+                Some(video::Picture::Image(h)) => widget::image(h.clone()).width(Length::Fill).height(Length::Fill).content_fit(cosmic::iced::ContentFit::Contain).into(),
+                // a surface with no room would be an error to the compositor
+                Some(video::Picture::Surface(buffer)) if surface && sz.width >= 1.0 && sz.height >= 1.0 => Subsurface::new(buffer.clone()).width(Length::Fill).height(Length::Fill).z(-1).into(),
+                // just out of full screen: black until the first picture for the window arrives
+                Some(video::Picture::Surface(_)) => widget::space::horizontal().into(),
                 None => container(text::body("Opening video")).center(Length::Fill).into(),
             };
-            container(inner).width(Length::Fill).height(Length::Fill).class(theme::Container::custom(|_| cosmic::iced::widget::container::Style { background: Some(cosmic::iced::Color::BLACK.into()), ..Default::default() })).into()
+            let area = container(inner).width(Length::Fill).height(Length::Fill);
+            if surface {
+                // the surface lies below the window, so nothing is painted over it
+                area.into()
+            } else {
+                area.class(theme::Container::custom(|_| cosmic::iced::widget::container::Style { background: Some(cosmic::iced::Color::BLACK.into()), ..Default::default() })).into()
+            }
         });
         let area = cosmic::widget::mouse_area(picture)
             .on_move(Message::Pointer)
@@ -2125,8 +2160,9 @@ impl App {
                     self.covers = found.into_iter().map(|(dir, png)| (dir, widget::image::Handle::from_path(png))).collect();
                 }
             }
-            Message::Toggle(Switch::GpuVideo) => {
-                self.settings.gpu_video = !self.settings.gpu_video;
+            Message::Toggle(sw @ (Switch::GpuVideo | Switch::DirectVideo)) => {
+                let on = if sw == Switch::GpuVideo { &mut self.settings.gpu_video } else { &mut self.settings.direct_video };
+                *on = !*on;
                 self.save_settings();
                 // the video engine restarts with the new choice, so stop what it was playing
                 self.video = None;
@@ -2145,7 +2181,7 @@ impl App {
             }
             Message::Toggle(sw) => {
                 match sw {
-                    Switch::GpuVideo | Switch::Deinterlace => {}
+                    Switch::GpuVideo | Switch::DirectVideo | Switch::Deinterlace => {}
                     Switch::UseTags => self.settings.use_tags = !self.settings.use_tags,
                     Switch::ShowCovers => self.settings.show_covers = !self.settings.show_covers,
                 }
@@ -2307,6 +2343,8 @@ impl cosmic::Application for App {
             video_on: false,
             begun: false,
             frame: None,
+            direct: false,
+            full_flag: Default::default(),
             video_size: std::sync::Arc::new(std::sync::atomic::AtomicU64::new(video::pack_size(0, 0))),
             last_activity: std::time::Instant::now(),
             fullscreen: false,
@@ -2382,7 +2420,7 @@ impl cosmic::Application for App {
         let mut subs = vec![
             engine::subscription().map(Message::Engine),
             mpris::subscription().map(Message::Mpris),
-            video::subscription(self.settings.gpu_video, self.video_size.clone()).map(Message::Video),
+            video::subscription(self.settings.gpu_video, self.settings.direct_video, self.video_size.clone(), self.full_flag.clone()).map(Message::Video),
         ];
         // Escape also closes menus and panels when no video is shown
         if (self.menu.is_some() || self.panel.is_some() || self.prefs.capturing.is_some()) && !self.video_on {
@@ -2418,15 +2456,27 @@ impl cosmic::Application for App {
         if self.mini && (self.ask.is_some() || self.panel.is_some()) {
             task = task.chain(self.do_action(Action::ToggleMini));
         }
+        // only a window without its own background lets a surface below it be seen
+        self.core.window.content_container = !self.surface_shown();
         mpris::publish(self.mpris_state());
         task
+    }
+
+    fn style(&self) -> Option<cosmic::iced::theme::Style> {
+        if !self.surface_shown() {
+            return None;
+        }
+        let on_background: cosmic::iced::Color = theme::active().cosmic().on_bg_color().into();
+        Some(cosmic::iced::theme::Style { background_color: cosmic::iced::Color::TRANSPARENT, icon_color: on_background, text_color: on_background })
     }
 
     fn view(&self) -> Element<'_, Message> {
         if self.fullscreen && self.video_on {
             let mut page = column::with_capacity(2);
             if let Some(msg) = &self.notice {
-                page = page.push(container(text::body(msg.clone())).padding([4, 16]));
+                let notice = container(text::body(msg.clone())).padding([4, 16]);
+                // the window lets the picture through, so the text needs a background of its own
+                page = page.push(if self.surface_shown() { notice.width(Length::Fill).class(theme::Container::Background) } else { notice });
             }
             page = page.push(self.video_page());
             return container(lapin_ux_ui::a11y::group("Video", page)).width(Length::Fill).height(Length::Fill).into();
@@ -2688,7 +2738,7 @@ mod tests {
         let (video, _commands) = engine::Engine::channel();
         app.video = Some(video);
         let pending = std::sync::Arc::default();
-        let frame = || video::Out::Frame(cosmic::widget::image::Handle::from_rgba(1, 1, vec![0; 4]), video::Ticket::take(&pending));
+        let frame = || video::Out::Frame(video::Picture::Image(cosmic::widget::image::Handle::from_rgba(1, 1, vec![0; 4])), video::Ticket::take(&pending));
         let item = |n: &str| Item::new(n.into(), String::new(), format!("/videos/{n}.mkv"), Kind::Video);
         app.start_item(None, item("a"), false);
         app.engine_event(engine::Event::Started);
