@@ -10,6 +10,7 @@ mod mpris;
 mod pick;
 mod settings;
 mod tags;
+mod video;
 
 use std::path::{Path, PathBuf};
 
@@ -22,6 +23,7 @@ use serde_json::json;
 use library::{Kind, Station, Track};
 
 const APP_ID: &str = "dev.lapinux.MediaPlayer";
+const STALE_SUBTITLE: &str = "Another file started playing, so that subtitle file was not added.";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Section {
@@ -128,6 +130,30 @@ impl MenuId {
     }
 }
 
+/// Right-aligns a panel above the video control bar.
+fn float_right(panel: Element<'_, Message>) -> widget::Container<'_, Message, cosmic::Theme> {
+    container(panel).width(Length::Fill).align_x(Alignment::End).padding([0, 8])
+}
+
+const TUNES: [video::Tune; 4] = [video::Tune::SubDelay, video::Tune::AudioDelay, video::Tune::SubScale, video::Tune::SubPos];
+
+/// The panels that open above the video control bar, one at a time.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BarMenu {
+    Audio,
+    Subtitles,
+    Video,
+    Chapters,
+    Speed,
+    Adjust,
+    Picture,
+}
+
+/// A panel row: what it is, and a button showing the choice that moves to the next one.
+fn cycle_row<'a>(label: &'static str, value: String, msg: Message) -> Element<'a, Message> {
+    row::with_capacity(2).spacing(4).align_y(Alignment::Center).push(text::body(label).width(Length::Fill)).push(button::text(value).on_press(msg)).into()
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Ask {
     Open,
@@ -136,6 +162,8 @@ enum Ask {
     ImportStations,
     ExportStations,
     LibraryFolder,
+    /// A subtitle file, for the playback it was asked during.
+    Subtitles(u64),
 }
 
 impl Ask {
@@ -147,6 +175,7 @@ impl Ask {
             Ask::ImportStations => "Stations file (.m3u or .json)",
             Ask::ExportStations => "Save stations as (.json or .m3u)",
             Ask::LibraryFolder => "Folder to add to the library",
+            Ask::Subtitles(_) => "Subtitle file (.srt, .ass, .vtt, .sub)",
         }
     }
 }
@@ -286,6 +315,31 @@ struct Now {
 #[derive(Debug, Clone)]
 enum Message {
     Engine(engine::Event),
+    Video(video::Out),
+    /// Mouse moved or a key was pressed over a playing video.
+    Activity,
+    ToggleFullscreen,
+    LeaveFullscreen,
+    /// Opens or closes one of the menus above the control bar.
+    Bar(BarMenu),
+    Tune(video::Tune, i8),
+    /// Chooses a track; `None` turns audio-less choices off (subtitles).
+    PickTrack(engine::TrackKind, Option<i64>),
+    PickChapter(i64),
+    SetSpeed(f64),
+    /// Sets the start of the A-B loop, then its end, then clears it.
+    AbLoop,
+    SubColor(usize),
+    CycleAspect,
+    CycleEncoding,
+    Rotate,
+    /// Lowers (-1), raises (1) or resets (0) the colour control at this place in `video::COLOURS`.
+    Colour(usize, i8),
+    CycleScaling,
+    /// One frame forward (true) or back; pauses the video.
+    FrameStep(bool),
+    /// Redraws the picture page so the control bar can hide by itself.
+    Tick,
     Mpris(mpris::Cmd),
     SetDevice(String),
     Menu(MenuId),
@@ -315,7 +369,7 @@ enum Message {
     Rescan,
     ResetPlays,
     /// A file dialog answered: the job, and the chosen path or why it could not open.
-    Picked(pick::Job, pick::Picked),
+    Picked(pick::Job, u64, pick::Picked),
     AskInput(String),
     AskSubmit,
     AskCancel,
@@ -335,6 +389,8 @@ enum Message {
 enum Switch {
     UseTags,
     ShowCovers,
+    GpuVideo,
+    Deinterlace,
 }
 
 struct App {
@@ -350,6 +406,8 @@ struct App {
     search: String,
     queue: Vec<Item>,
     index: Option<usize>,
+    /// The item on an engine or held for one. Clearing the queue leaves it playing.
+    playing: Option<Item>,
     /// Station being played, so the star and the stream title can follow it.
     station: Option<usize>,
     show_queue: bool,
@@ -371,6 +429,10 @@ struct App {
     muted: bool,
     drag: Option<f32>,
     ask: Option<(Ask, String)>,
+    /// Counts what has been played, so a late subtitle choice is not given to another video.
+    playback: u64,
+    /// Why videos open in their own window. Kept apart from the notices about single files.
+    fallback: Option<String>,
     /// Name, address, genre of the station being added.
     new_station: Option<(String, String, String)>,
     about: bool,
@@ -382,6 +444,9 @@ struct App {
     /// A load was sent and mpv has not said it started yet, so an end-of-file
     /// that arrives now belongs to the file being replaced.
     awaiting_start: bool,
+    /// Set while the item on now is held for an engine that is still starting;
+    /// the value says whether starting it counts as a play.
+    waiting: Option<bool>,
     /// Files in a row that failed to play, so the queue stops instead of looping.
     fail_streak: usize,
     /// Last position mpv reported, to go back to when it refuses a seek.
@@ -393,6 +458,48 @@ struct App {
     covers: std::collections::HashMap<PathBuf, widget::image::Handle>,
     /// Which scan the answers belong to, so a slow older scan cannot replace a newer one.
     scan_id: u64,
+    /// The video engine inside this window (libmpv). `None` until it starts, or
+    /// when it could not, in which case videos open in mpv's own window.
+    video: Option<engine::Engine>,
+    /// The video engine could not start, so the old own-window path is used.
+    video_failed: bool,
+    /// The item being played is shown by the video engine, not the music one.
+    video_on: bool,
+    /// The queue from the command line starts once both engines have answered.
+    begun: bool,
+    /// Newest picture from the video engine.
+    frame: Option<widget::image::Handle>,
+    /// Size of the picture area in pixels, read by the video engine's thread.
+    video_size: std::sync::Arc<std::sync::atomic::AtomicU64>,
+    /// Last mouse move or key press while a video plays, for the control bar.
+    last_activity: std::time::Instant,
+    fullscreen: bool,
+    /// Audio, subtitle and video tracks of the playing video, and which menu is open.
+    media_tracks: Vec<engine::Track>,
+    bar_menu: Option<BarMenu>,
+    /// Chapters (title, start) and the one playing; the ends of the A-B loop that are set.
+    chapters: Vec<(String, f64)>,
+    chapter: i64,
+    loop_a: bool,
+    loop_b: bool,
+    /// Playback speed, the chosen subtitle colour (index into `video::SUB_COLORS`), and the Adjust panel values.
+    speed: f64,
+    sub_color: usize,
+    /// Picture shape, subtitle text encoding (indexes into `video::ASPECTS` and `video::ENCODINGS`) and the user's turn in degrees.
+    aspect: usize,
+    encoding: usize,
+    rotation: u16,
+    /// The turns the decoded pictures and the file ask for, as the video engine reports them.
+    frame_rotation: u16,
+    track_rotation: u16,
+    /// Colour controls, in the order of `video::COLOURS`.
+    colours: [i16; 5],
+    /// The picture filter the video engine was last given; `None` once it
+    /// refused that one, so the next change sends it again.
+    sent_filter: Option<String>,
+    /// Tells the answers to successive filters apart.
+    filter_seq: u64,
+    tune: [f64; 4],
 }
 
 fn fmt_time(s: f64) -> String {
@@ -410,6 +517,29 @@ fn device_path() -> PathBuf {
 
 fn favourites_path() -> PathBuf {
     engine::config_dir().join("favourites.json")
+}
+
+/// Where a queue item goes while the two engines may still be starting.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Route {
+    Video,
+    Music,
+    /// Held until the engine it needs has started or failed.
+    Wait,
+}
+
+/// Videos belong to the video engine. They go to the music process, which opens
+/// mpv's own window, only once the video engine has failed. Music never waits.
+fn route(video_file: bool, video_ready: bool, video_failed: bool, music_pending: bool) -> Route {
+    if !video_file {
+        Route::Music
+    } else if video_ready {
+        Route::Video
+    } else if !video_failed || music_pending {
+        Route::Wait
+    } else {
+        Route::Music
+    }
 }
 
 fn pseudo_random(n: usize) -> usize {
@@ -438,12 +568,48 @@ fn run_scan(roots: Vec<PathBuf>) -> (Vec<Track>, usize) {
 
 impl App {
     fn play_index(&mut self, i: usize) {
+        self.dispatch(i, true);
+    }
+
+    /// Starts item `i` of the queue on the engine it belongs to. `count` is false
+    /// when the same play is started again on the other engine.
+    fn dispatch(&mut self, i: usize, count: bool) {
         let Some(item) = self.queue.get(i).cloned() else { return };
-        let Some(engine) = &self.engine else {
+        self.start_item(Some(i), item, count);
+    }
+
+    /// As `dispatch`, for an item that may have left the queue (`at` is then `None`).
+    fn start_item(&mut self, at: Option<usize>, item: Item, count: bool) {
+        // a newer choice replaces a held one
+        if self.waiting.is_some() {
+            self.finish_playback();
+        }
+        let route = route(item.kind == Kind::Video, self.video.is_some(), self.video_failed, self.music_pending());
+        if route == Route::Wait {
+            return self.hold(at, item, count);
+        }
+        let use_video = route == Route::Video;
+        let Some(engine) = (if use_video { self.video.clone() } else { self.engine.clone() }) else {
             self.notice = Some(self.problem.clone().unwrap_or_else(|| "The player engine is still starting.".into()));
             return;
         };
-        self.index = Some(i);
+        if use_video {
+            // wherever the video was started from, show where its picture is
+            self.section = Section::Videos;
+        }
+        if use_video != self.video_on {
+            // the other engine stops, and its last events are ignored from here on
+            if let Some(other) = if use_video { &self.engine } else { &self.video } {
+                other.stop();
+            }
+            self.video_on = use_video;
+            self.clear_media();
+        }
+        // the last picture is not this item's, even when the engine stays the same
+        self.frame = None;
+        self.playback += 1;
+        self.index = at;
+        self.playing = Some(item.clone());
         // A station keeps its star and stream title whichever way it was reached
         // (queue, next, previous); anything else is not a station.
         self.station = if item.stream { self.stations.iter().position(|s| s.url == item.target) } else { None };
@@ -454,7 +620,7 @@ impl App {
         engine.load(&item.target);
         // Only files on this computer are counted; an address typed in or a
         // station is never written to disk.
-        if !item.stream {
+        if count && !item.stream {
             *self.plays.entry(item.target).or_insert(0) += 1;
             if let Some(dir) = plays_path().parent() {
                 let _ = std::fs::create_dir_all(dir);
@@ -463,17 +629,75 @@ impl App {
         }
     }
 
+    /// The music process has neither started nor failed yet.
+    fn music_pending(&self) -> bool {
+        self.engine.is_none() && self.problem.is_none()
+    }
+
+    /// Keeps `item` as the one on now until the engine it needs has started.
+    fn hold(&mut self, at: Option<usize>, item: Item, count: bool) {
+        for e in [&self.engine, &self.video].into_iter().flatten() {
+            e.stop();
+        }
+        self.finish_playback();
+        self.index = at;
+        self.station = None;
+        self.now = Now { title: item.title.clone(), artist: item.artist.clone(), ..Default::default() };
+        self.playing = Some(item);
+        self.confirmed_pos = 0.0;
+        self.awaiting_start = true;
+        self.waiting = Some(count);
+        let starting = if self.video_failed {
+            "The player engine is still starting."
+        } else {
+            self.section = Section::Videos;
+            "The video engine is starting."
+        };
+        self.notice = Some(starting.into());
+    }
+
+    /// Starts the held item once there is an engine, or none, for it to go to.
+    fn resume(&mut self) {
+        let (Some(count), Some(item)) = (self.waiting, self.playing.clone()) else { return };
+        if route(item.kind == Kind::Video, self.video.is_some(), self.video_failed, self.music_pending()) != Route::Wait {
+            self.start_item(self.index, item, count);
+        }
+    }
+
     fn play_list(&mut self, items: Vec<Item>, at: usize) {
         self.queue = items;
         self.fail_streak = 0;
         self.play_index(at);
+        if self.video_on {
+            self.section = Section::Videos;
+        }
+    }
+
+    /// Nothing is playing any more: the picture goes and Videos shows the library again.
+    fn finish_playback(&mut self) {
+        self.playback += 1;
+        self.index = None;
+        self.playing = None;
+        self.now = Now::default();
+        self.video_on = false;
+        self.frame = None;
+        self.clear_media();
+        if self.waiting.take().is_some() {
+            self.notice = None;
+        }
     }
 
     /// Move to another item. `ended` means the current one finished by itself;
     /// `failed` that it could not be played, which never repeats it.
     fn step(&mut self, forward: bool, ended: bool, failed: bool) {
         let n = self.queue.len();
-        let Some(i) = self.index else { return };
+        let Some(i) = self.index else {
+            // the queue was cleared while this was playing
+            if ended {
+                self.finish_playback();
+            }
+            return;
+        };
         if n == 0 {
             return;
         }
@@ -481,8 +705,7 @@ impl App {
             self.fail_streak += 1;
             if self.fail_streak >= n {
                 // every item failed in a row: stop, and leave the notice up
-                self.index = None;
-                self.now = Now::default();
+                self.finish_playback();
                 return;
             }
         }
@@ -513,10 +736,7 @@ impl App {
                     self.notice = keep; // play_index clears it, the error should stay readable
                 }
             }
-            None => {
-                self.index = None;
-                self.now = Now::default();
-            }
+            None => self.finish_playback(),
         }
     }
 
@@ -525,42 +745,68 @@ impl App {
         match e {
             E::Ready(eng) => {
                 eng.set("volume", json!(self.volume));
+                eng.set("mute", json!(self.muted));
                 // The saved output is applied only once mpv lists it (E::Devices);
                 // if it is gone, mpv keeps its automatic choice.
                 self.pending_device = std::fs::read_to_string(device_path()).ok().map(|d| d.trim().to_string()).filter(|d| !d.is_empty() && d != "auto");
                 self.engine = Some(eng);
                 self.problem = None;
-                for target in std::mem::take(&mut self.start) {
-                    let p = Path::new(&target);
-                    let item = Item::new(p.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or(target.clone()), String::new(), target.clone(), library::kind_of(p).unwrap_or(Kind::Audio));
-                    self.queue.push(item);
-                }
-                if !self.queue.is_empty() && self.index.is_none() {
-                    self.play_index(0);
-                }
+                self.resume();
+                self.start_queue();
             }
             E::Pause(p) => self.now.paused = p,
             E::Time(t) => {
                 self.now.pos = t;
                 self.confirmed_pos = t;
             }
-            E::Started => self.awaiting_start = false,
+            E::Started => {
+                self.awaiting_start = false;
+                self.reset_tune();
+                self.clear_media();
+            }
+            E::Tracks(t) => self.media_tracks = t,
+            E::Chapters(c) => self.chapters = c,
+            E::Chapter(c) => self.chapter = c,
+            E::LoopPoint(b, set) => {
+                if b {
+                    self.loop_b = set;
+                } else {
+                    self.loop_a = set;
+                }
+            }
             E::Rejected { id, why } => {
                 if id == engine::SEEK_ID {
                     self.now.pos = self.confirmed_pos;
                     self.notice = Some(format!("The player did not accept that jump ({why})."));
+                } else if id == engine::SUB_ID {
+                    self.notice = Some(format!("That subtitle file could not be loaded ({why})."));
+                } else if id >= engine::FILTER_ID {
+                    // a late answer about an older filter says nothing about the newest one
+                    if id == engine::FILTER_ID + self.filter_seq {
+                        self.notice = Some(format!("That picture setting could not be applied ({why})."));
+                        self.sent_filter = None;
+                    }
                 }
+            }
+            E::FrameRotation(degrees) => {
+                self.frame_rotation = degrees;
+                self.apply_filter();
+            }
+            E::TrackRotation(degrees) => {
+                self.track_rotation = degrees;
+                self.apply_filter();
             }
             E::Duration(d) => self.now.dur = d,
             E::Volume(v) => self.volume = v,
             E::Mute(m) => self.muted = m,
-            E::Speed(_) => {}
+            E::Speed(v) => self.speed = v,
             E::Devices(d) => {
                 if let Some(want) = self.pending_device.take() {
                     if d.iter().any(|(n, _)| *n == want) {
-                        if let Some(eng) = &self.engine {
+                        for eng in [&self.engine, &self.video].into_iter().flatten() {
                             eng.set("audio-device", json!(want));
                         }
+                        self.device = want;
                     }
                 }
                 self.devices = d;
@@ -604,12 +850,112 @@ impl App {
             E::Failed(why) => {
                 self.engine = None;
                 self.problem = Some(why);
+                self.resume();
+                self.start_queue();
             }
         }
     }
 
+    /// The engine that plays what is on now: the video one while a video is shown.
+    fn active(&self) -> Option<engine::Engine> {
+        // a held item is on no engine yet
+        if self.waiting.is_some() {
+            return None;
+        }
+        if self.video_on { self.video.clone() } else { self.engine.clone() }
+    }
+
+    /// Plays what was given on the command line, once each engine has either
+    /// started or given up, so a video file named at launch lands in the right
+    /// one, and still plays when only the other engine could not start.
+    fn start_queue(&mut self) {
+        if self.begun || self.music_pending() || (self.video.is_none() && !self.video_failed) {
+            return;
+        }
+        self.begun = true;
+        for target in std::mem::take(&mut self.start) {
+            let p = Path::new(&target);
+            let item = Item::new(p.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or(target.clone()), String::new(), target.clone(), library::kind_of(p).unwrap_or(Kind::Audio));
+            self.queue.push(item);
+        }
+        // something already on, even if it has left the queue, is not replaced
+        if !self.queue.is_empty() && self.playing.is_none() {
+            self.play_index(0);
+        }
+    }
+
+    /// Something from the video engine.
+    fn video_out(&mut self, out: video::Out) {
+        use engine::Event as E;
+        match out {
+            video::Out::Event(E::Ready(eng)) => {
+                eng.set("volume", json!(self.volume));
+                eng.set("mute", json!(self.muted));
+                if !self.device.is_empty() {
+                    eng.set("audio-device", json!(self.device));
+                }
+                self.video = Some(eng);
+                self.video_failed = false;
+                self.fallback = None;
+                // a new engine knows nothing of the turn or filter the last one had
+                self.frame_rotation = 0;
+                self.track_rotation = 0;
+                self.sent_filter = Some(String::new());
+                self.apply_picture_settings();
+                self.resume();
+                self.start_queue();
+            }
+            video::Out::Event(E::Failed(why)) => self.video_gone(&why),
+            video::Out::Unavailable(why) => self.video_gone(&why),
+            video::Out::Event(e) => {
+                // the turn is followed even when nothing plays, so the next file cannot inherit a stale one,
+                // and a refused filter is reported even when it was sent between files
+                if self.video_on || matches!(e, E::FrameRotation(_) | E::TrackRotation(_)) || matches!(e, E::Rejected { id, .. } if id >= engine::FILTER_ID) {
+                    self.engine_event(e);
+                }
+            }
+            video::Out::Frame(h, _ticket) => {
+                // until the new file starts, a picture on its way belongs to the one before
+                if self.video_on && !self.awaiting_start {
+                    self.frame = Some(h);
+                }
+            }
+        }
+    }
+
+    /// The video engine could not start or stopped: videos open in mpv's own window.
+    fn video_gone(&mut self, why: &str) {
+        self.video = None;
+        self.video_failed = true;
+        let interrupted = if self.video_on { self.playing.take() } else { None };
+        let at = self.index;
+        if self.video_on {
+            self.finish_playback();
+        }
+        self.fallback = Some(format!("Video cannot be shown inside this window ({why}). Videos open in their own window instead."));
+        match interrupted {
+            // the same play, started again from the beginning in mpv's own window
+            Some(item) => self.start_item(at, item, false),
+            None => self.resume(),
+        }
+        self.start_queue();
+    }
+
+    fn set_fullscreen(&mut self, on: bool) -> Task<Message> {
+        let on = on && self.video_on;
+        if self.fullscreen == on {
+            return Task::none();
+        }
+        self.fullscreen = on;
+        self.last_activity = std::time::Instant::now();
+        match self.core.main_window_id() {
+            Some(id) => cosmic::iced::window::set_mode(id, if on { cosmic::iced::window::Mode::Fullscreen } else { cosmic::iced::window::Mode::Windowed }),
+            None => Task::none(),
+        }
+    }
+
     fn do_action(&mut self, a: Action) -> Task<Message> {
-        let eng = self.engine.clone();
+        let eng = self.active();
         let send = |f: &dyn Fn(&engine::Engine)| {
             if let Some(e) = &eng {
                 f(e)
@@ -618,7 +964,8 @@ impl App {
         match a {
             Action::Prompt(k) => self.ask = Some((k, String::new())),
             Action::Pick(job) => {
-                return Task::future(async move { cosmic::Action::App(Message::Picked(job, pick::pick(job).await)) });
+                let playback = self.playback;
+                return Task::future(async move { cosmic::Action::App(Message::Picked(job, playback, pick::pick(job).await)) });
             }
             Action::Quit => {
                 return cosmic::iced::exit();
@@ -630,7 +977,7 @@ impl App {
             Action::PlayPause => {
                 // Same as the button in the bar: with a queue and nothing
                 // playing it starts the first item, otherwise it pauses or resumes.
-                if self.index.is_none() && !self.queue.is_empty() {
+                if self.playing.is_none() && !self.queue.is_empty() {
                     self.fail_streak = 0;
                     self.play_index(0);
                 } else {
@@ -640,9 +987,8 @@ impl App {
             Action::Stop => {
                 send(&|e| e.stop());
                 self.awaiting_start = false;
-                self.index = None;
                 self.station = None;
-                self.now = Now::default();
+                self.finish_playback();
             }
             Action::Next => {
                 self.fail_streak = 0;
@@ -684,25 +1030,44 @@ impl App {
             Action::FrameStep => send(&|e| e.frame_step()),
             Action::VolUp => self.set_volume((self.volume + 5.0).min(130.0)),
             Action::VolDown => self.set_volume((self.volume - 5.0).max(0.0)),
-            Action::Mute => send(&|e| e.toggle("mute")),
+            Action::Mute => {
+                // both engines, so what is muted stays muted when playback moves between them
+                self.muted = !self.muted;
+                for e in [&self.engine, &self.video].into_iter().flatten() {
+                    e.set("mute", json!(self.muted));
+                }
+            }
             Action::ClearQueue => {
+                if self.waiting.is_some() {
+                    self.finish_playback();
+                }
                 self.queue.clear();
                 self.index = None;
             }
-            Action::Fullscreen => send(&|e| e.toggle("fullscreen")),
+            Action::Fullscreen => {
+                if self.video_on {
+                    return self.set_fullscreen(!self.fullscreen);
+                }
+                send(&|e| e.toggle("fullscreen"))
+            }
             Action::About => self.about = !self.about,
         }
         Task::none()
     }
 
     /// The playlist that opens beside the video list while a video plays.
+    /// The lines shown under the transport bar.
+    fn messages(&self) -> impl Iterator<Item = &String> {
+        self.problem.as_ref().or(self.notice.as_ref()).into_iter().chain(self.fallback.as_ref())
+    }
+
     fn inline_queue(&self) -> bool {
         self.section == Section::Videos && self.now.has_video && !self.show_queue && !self.hide_video_queue && !self.queue.is_empty()
     }
 
     fn set_volume(&mut self, v: f64) {
         self.volume = v;
-        if let Some(e) = &self.engine {
+        for e in [&self.engine, &self.video].into_iter().flatten() {
             e.set("volume", json!(v));
         }
     }
@@ -771,8 +1136,14 @@ impl App {
         }
     }
 
-    fn picked(&mut self, job: pick::Job, r: pick::Picked) {
+    fn picked(&mut self, job: pick::Job, playback: u64, r: pick::Picked) {
         use pick::Job;
+        if matches!(job, Job::Subtitles) && playback != self.playback {
+            if !matches!(r, Ok(None)) {
+                self.notice = Some(STALE_SUBTITLE.into());
+            }
+            return;
+        }
         let kind = match job {
             Job::LibraryFolder => {
                 match r {
@@ -791,6 +1162,7 @@ impl App {
             Job::Stations => Ask::ImportStations,
             Job::SavePlaylist => Ask::ExportPlaylist,
             Job::SaveStations => Ask::ExportStations,
+            Job::Subtitles => Ask::Subtitles(playback),
         };
         match r {
             Ok(Some(path)) => self.apply_ask(kind, path),
@@ -803,6 +1175,67 @@ impl App {
         }
     }
 
+    fn clear_media(&mut self) {
+        self.media_tracks.clear();
+        self.chapters.clear();
+        self.chapter = -1;
+        self.loop_a = false;
+        self.loop_b = false;
+        self.bar_menu = None;
+    }
+
+    /// Gives the video engine the turn and colour filter, when it differs from what it has.
+    fn apply_filter(&mut self) {
+        let Some(e) = &self.video else { return };
+        let turn = video::picture_turn(video::file_turn(self.frame_rotation, self.track_rotation), self.rotation);
+        let filter = video::picture_filter(turn, &self.colours);
+        if self.sent_filter.as_ref() != Some(&filter) {
+            self.filter_seq += 1;
+            e.set_filter(&filter, self.filter_seq);
+            self.sent_filter = Some(filter);
+        }
+    }
+
+    /// The picture settings kept from one run to the next: deinterlacing and scaling.
+    fn apply_picture_settings(&self) {
+        let Some(e) = &self.video else { return };
+        e.set("deinterlace", json!(if self.settings.deinterlace { "yes" } else { "no" }));
+        let (_, zimg, scaler) = video::SCALINGS[video::scaling_index(&self.settings.scaling)];
+        e.set("sws-allow-zimg", json!(zimg));
+        e.set("sws-scaler", json!(scaler));
+    }
+
+    /// mpv keeps delays, subtitle size and filters from one file to the next; each new file starts from the defaults.
+    fn reset_tune(&mut self) {
+        if let Some(e) = self.video.clone() {
+            if self.aspect != 0 {
+                e.set("video-aspect-override", json!(video::ASPECTS[0].1));
+            }
+            if self.encoding != 0 {
+                e.set("sub-codepage", json!(video::ENCODINGS[0].1));
+            }
+        }
+        self.aspect = 0;
+        self.encoding = 0;
+        self.rotation = 0;
+        self.colours = [0; 5];
+        self.apply_filter();
+        if self.sub_color != 0 {
+            self.sub_color = 0;
+            if let Some(e) = &self.video {
+                e.set("sub-color", json!(video::SUB_COLORS[0].1));
+            }
+        }
+        for (i, t) in TUNES.iter().enumerate() {
+            if self.tune[i] != t.default_value() {
+                self.tune[i] = t.default_value();
+                if let Some(e) = &self.video {
+                    e.set(t.property(), json!(t.default_value()));
+                }
+            }
+        }
+    }
+
     fn apply_ask(&mut self, kind: Ask, value: String) {
         if value.is_empty() {
             return;
@@ -810,6 +1243,12 @@ impl App {
         let path = expand_tilde(&open_target(&value));
         match kind {
             Ask::LibraryFolder => self.add_library_folder(&path.to_string_lossy()),
+            Ask::Subtitles(playback) if playback != self.playback => self.notice = Some(STALE_SUBTITLE.into()),
+            Ask::Subtitles(_) => match (&self.video, path.is_file()) {
+                (Some(e), true) => e.add_subtitle(&path.to_string_lossy()),
+                (_, false) => self.notice = Some("That subtitle file was not found.".into()),
+                _ => {}
+            },
             Ask::Open => {
                 if library::valid_stream_url(&value) {
                     self.station = None;
@@ -938,7 +1377,7 @@ impl App {
 
     fn transport(&self) -> Element<'_, Message> {
         let icon_btn = |name: &'static str, label: &'static str, msg: Message| button::icon(icon::from_name(name)).name(label).on_press(msg);
-        let play_icon = if self.now.paused || self.index.is_none() { "media-playback-start-symbolic" } else { "media-playback-pause-symbolic" };
+        let play_icon = if self.now.paused || self.playing.is_none() { "media-playback-start-symbolic" } else { "media-playback-pause-symbolic" };
         let left = row::with_capacity(5)
             .spacing(4)
             .align_y(Alignment::Center)
@@ -956,7 +1395,7 @@ impl App {
                 Message::Repeat,
             ).selected(self.repeat != Repeat::Off));
 
-        let title = if self.index.is_some() || self.station.is_some() { self.now.title.as_str() } else { "Nothing playing" };
+        let title = if self.playing.is_some() || self.station.is_some() { self.now.title.as_str() } else { "Nothing playing" };
         let sub = if !self.now.stream_title.is_empty() {
             self.now.stream_title.clone()
         } else {
@@ -991,20 +1430,24 @@ impl App {
             card = card.push(icon_btn(if fav { "starred-symbolic" } else { "non-starred-symbolic" }, if fav { "Remove from favourites" } else { "Add to favourites" }, Message::StationFavourite(i)));
         }
         if self.station.is_none() {
-            if let Some(item) = self.index.and_then(|i| self.queue.get(i)) {
+            if let Some(item) = &self.playing {
                 let fav = self.favourites.contains(&item.target);
                 card = card.push(icon_btn(if fav { "starred-symbolic" } else { "non-starred-symbolic" }, if fav { "Remove from favourites" } else { "Add to favourites" }, Message::ToggleFavourite(item.target.clone())));
             }
         }
         let volume = slider(0.0..=100.0f32, self.volume.min(100.0) as f32, Message::Volume).name("Volume").class(lapin_ux_ui::slider()).width(Length::Fixed(110.0));
         let vol_icon = if self.muted || self.volume <= 0.0 { "audio-volume-muted-symbolic" } else { "audio-volume-high-symbolic" };
-        let right = row::with_capacity(5)
+        let mut right = row::with_capacity(5)
             .spacing(4)
             .align_y(Alignment::Center)
             .push(icon_btn(vol_icon, "Mute", Message::Do(Action::Mute)))
-            .push(volume)
-            .push(icon_btn("audio-speakers-symbolic", "Output device", Message::Do(Action::ToggleDevices)).selected(self.show_devices))
-            .push(icon_btn("view-list-symbolic", "Queue", Message::Do(Action::ToggleQueue)).selected(self.show_queue || self.inline_queue()));
+            .push(volume);
+        // full screen shows only the picture and these controls, so there is no panel to open
+        if !self.fullscreen {
+            right = right
+                .push(icon_btn("audio-speakers-symbolic", "Output device", Message::Do(Action::ToggleDevices)).selected(self.show_devices))
+                .push(icon_btn("view-list-symbolic", "Queue", Message::Do(Action::ToggleQueue)).selected(self.show_queue || self.inline_queue()));
+        }
         let bar = row::with_capacity(3).spacing(20).align_y(Alignment::Center).push(left).push(container(card).width(Length::FillPortion(3)).padding([6, 12]).class(theme::Container::Card)).push(right);
         container(lapin_ux_ui::a11y::group("Playback controls", bar)).padding([6, 12]).width(Length::Fill).into()
     }
@@ -1201,6 +1644,9 @@ impl App {
         col = col.push(text::heading("Titles and pictures"));
         col = col.push(widget::toggler(self.settings.use_tags).label("Read titles, artists and albums from the files".to_string()).on_toggle(|_| Message::Toggle(Switch::UseTags)));
         col = col.push(widget::toggler(self.settings.show_covers).label("Show album pictures".to_string()).on_toggle(|_| Message::Toggle(Switch::ShowCovers)));
+        col = col.push(widget::toggler(self.settings.gpu_video).label("Use the graphics card to play video".to_string()).on_toggle(|_| Message::Toggle(Switch::GpuVideo)));
+        col = col.push(widget::toggler(self.settings.deinterlace).label("Smooth interlaced video".to_string()).on_toggle(|_| Message::Toggle(Switch::Deinterlace)));
+        col = col.push(cycle_row("Video scaling", video::SCALINGS[video::scaling_index(&self.settings.scaling)].0.to_string(), Message::CycleScaling));
         col = col.push(text::heading("Sound output"));
         if self.devices.is_empty() {
             col = col.push(text::caption("No sound outputs found"));
@@ -1226,6 +1672,156 @@ impl App {
         container(lapin_ux_ui::a11y::group("Output device", scrollable(col))).width(Length::Fixed(260.0)).height(Length::Fill).padding(8).into()
     }
 
+    /// The picture, with the control bar laid over it. The bar is drawn over the
+    /// picture (not beside it), so hiding it never changes the picture's size.
+    fn video_page(&self) -> Element<'_, Message> {
+        let size = self.video_size.clone();
+        let frame = self.frame.clone();
+        let show_bar = video::bar_visible(self.now.paused, self.last_activity.elapsed());
+        let paused = self.now.paused;
+        let bar = self.transport();
+        let fullscreen = self.fullscreen;
+        let of_kind = |k: engine::TrackKind| self.media_tracks.iter().filter(move |t| t.kind == k).collect::<Vec<_>>();
+        let audio = of_kind(engine::TrackKind::Audio);
+        let subs = of_kind(engine::TrackKind::Subtitle);
+        let videos = of_kind(engine::TrackKind::Video);
+        let picture = cosmic::widget::responsive(move |sz| {
+            size.store(video::pack_size(sz.width as u32, sz.height as u32), std::sync::atomic::Ordering::Relaxed);
+            let inner: Element<'_, Message> = match &frame {
+                Some(h) => widget::image(h.clone()).width(Length::Fill).height(Length::Fill).content_fit(cosmic::iced::ContentFit::Contain).into(),
+                None => container(text::body("Opening video")).center(Length::Fill).into(),
+            };
+            container(inner).width(Length::Fill).height(Length::Fill).class(theme::Container::custom(|_| cosmic::iced::widget::container::Style { background: Some(cosmic::iced::Color::BLACK.into()), ..Default::default() })).into()
+        });
+        let area = cosmic::widget::mouse_area(picture).on_move(|_| Message::Activity).on_double_click(Message::ToggleFullscreen);
+        let mut layers = cosmic::iced::widget::stack![area];
+        if show_bar || paused {
+            let exit = button::icon(icon::from_name(if fullscreen { "view-restore-symbolic" } else { "view-fullscreen-symbolic" })).name(if fullscreen { "Leave full screen" } else { "Full screen" }).on_press(Message::ToggleFullscreen);
+            let mut buttons = row::with_capacity(9).align_y(Alignment::Center);
+            let loop_icon = if self.loop_a || self.loop_b { "media-playlist-repeat-symbolic" } else { "media-playlist-repeat-song-symbolic" };
+            if self.chapters.len() > 1 {
+                buttons = buttons.push(button::icon(icon::from_name("view-list-symbolic")).name("Chapters").on_press(Message::Bar(BarMenu::Chapters)));
+            }
+            if videos.len() > 1 {
+                buttons = buttons.push(button::icon(icon::from_name("video-x-generic-symbolic")).name("Video tracks").on_press(Message::Bar(BarMenu::Video)));
+            }
+            if audio.len() > 1 {
+                buttons = buttons.push(button::icon(icon::from_name("audio-x-generic-symbolic")).name("Audio tracks").on_press(Message::Bar(BarMenu::Audio)));
+            }
+            if !subs.is_empty() {
+                buttons = buttons.push(button::icon(icon::from_name("media-view-subtitles-symbolic")).name("Subtitles").on_press(Message::Bar(BarMenu::Subtitles)));
+            }
+            buttons = buttons
+                .push(button::icon(icon::from_name(loop_icon)).name(video::loop_label(self.loop_a, self.loop_b)).on_press(Message::AbLoop))
+                .push(button::text(video::speed_label(self.speed)).on_press(Message::Bar(BarMenu::Speed)))
+                .push(button::icon(icon::from_name("image-x-generic-symbolic")).name("Picture").on_press(Message::Bar(BarMenu::Picture)))
+                .push(button::icon(icon::from_name("preferences-system-symbolic")).name("Adjust subtitles and sound delay").on_press(Message::Bar(BarMenu::Adjust)));
+            let mut overlay = column::with_capacity(3).push(widget::space::vertical());
+            let item = |label: String, selected: bool, msg: Message| button::custom(text::body(label)).width(Length::Fill).padding([6, 12]).class(lapin_ux_ui::nav_item(selected)).on_press(msg);
+            match self.bar_menu {
+                Some(BarMenu::Adjust) => {
+                    let mut menu = column::with_capacity(12).spacing(4).push(text::heading("Adjust"));
+                    menu = menu.push(button::standard("Add subtitle file...").width(Length::Fill).on_press(Message::Do(Action::Pick(pick::Job::Subtitles))));
+                    for (i, t) in TUNES.iter().enumerate() {
+                        let (name, minus, plus) = match t {
+                            video::Tune::SubDelay => ("Subtitle delay", "earlier", "later"),
+                            video::Tune::AudioDelay => ("Sound delay", "earlier", "later"),
+                            video::Tune::SubScale => ("Subtitle size", "smaller", "larger"),
+                            video::Tune::SubPos => ("Subtitle position", "higher", "lower"),
+                        };
+                        // position 100 is the bottom, so "lower" is the plus button
+                        let (minus_dir, plus_dir) = (-1, 1);
+                        menu = menu.push(
+                            row::with_capacity(5)
+                                .spacing(4)
+                                .align_y(Alignment::Center)
+                                .push(text::body(name).width(Length::Fill))
+                                .push(button::icon(icon::from_name("list-remove-symbolic")).name(format!("{name} {minus}")).on_press(Message::Tune(*t, minus_dir)))
+                                .push(button::text(t.label(self.tune[i])).on_press(Message::Tune(*t, 0)))
+                                .push(button::icon(icon::from_name("list-add-symbolic")).name(format!("{name} {plus}")).on_press(Message::Tune(*t, plus_dir))),
+                        );
+                    }
+                    let mut colors = row::with_capacity(5).spacing(4).align_y(Alignment::Center).push(text::body("Subtitle colour").width(Length::Fill));
+                    for (n, (name, _)) in video::SUB_COLORS.iter().enumerate() {
+                        colors = colors.push(button::custom(text::body(*name)).padding([4, 8]).class(lapin_ux_ui::nav_item(self.sub_color == n)).on_press(Message::SubColor(n)));
+                    }
+                    menu = menu.push(colors);
+                    menu = menu
+                        .push(cycle_row("Subtitle text", video::ENCODINGS[self.encoding].0.to_string(), Message::CycleEncoding))
+                        .push(
+                            row::with_capacity(3)
+                                .spacing(4)
+                                .align_y(Alignment::Center)
+                                .push(text::body("Frame by frame").width(Length::Fill))
+                                .push(button::icon(icon::from_name("go-previous-symbolic")).name("Back one frame").on_press(Message::FrameStep(false)))
+                                .push(button::icon(icon::from_name("go-next-symbolic")).name("Forward one frame").on_press(Message::FrameStep(true))),
+                        );
+                    menu = menu.push(text::caption("Press a delay, size or position value to reset it."));
+                    overlay = overlay.push(float_right(container(menu).padding(8).width(Length::Fixed(460.0)).class(theme::Container::Background).into()));
+                }
+                Some(BarMenu::Picture) => {
+                    let mut menu = column::with_capacity(11)
+                        .spacing(4)
+                        .push(text::heading("Picture"))
+                        .push(cycle_row("Picture shape", video::ASPECTS[self.aspect].0.to_string(), Message::CycleAspect))
+                        .push(cycle_row("Rotate", format!("{} degrees", self.rotation), Message::Rotate));
+                    for (i, colour) in video::COLOURS.iter().enumerate() {
+                        let name = colour.name();
+                        menu = menu.push(
+                            row::with_capacity(4)
+                                .spacing(4)
+                                .align_y(Alignment::Center)
+                                .push(text::body(name).width(Length::Fill))
+                                .push(button::icon(icon::from_name("list-remove-symbolic")).name(format!("{name} lower")).on_press(Message::Colour(i, -1)))
+                                .push(button::text(video::colour_label(self.colours[i])).on_press(Message::Colour(i, 0)))
+                                .push(button::icon(icon::from_name("list-add-symbolic")).name(format!("{name} higher")).on_press(Message::Colour(i, 1))),
+                        );
+                    }
+                    menu = menu
+                        .push(widget::toggler(self.settings.deinterlace).label("Smooth interlaced video".to_string()).on_toggle(|_| Message::Toggle(Switch::Deinterlace)))
+                        .push(cycle_row("Scaling", video::SCALINGS[video::scaling_index(&self.settings.scaling)].0.to_string(), Message::CycleScaling))
+                        .push(text::caption("Press a colour value to reset it."));
+                    overlay = overlay.push(float_right(container(menu).padding(8).width(Length::Fixed(460.0)).class(theme::Container::Background).into()));
+                }
+                Some(BarMenu::Speed) => {
+                    let mut menu = column::with_capacity(video::SPEEDS.len() + 1).spacing(2).push(text::heading("Speed"));
+                    for s in video::SPEEDS {
+                        menu = menu.push(item(video::speed_label(s), (self.speed - s).abs() < 0.001, Message::SetSpeed(s)));
+                    }
+                    overlay = overlay.push(float_right(container(menu).padding(8).width(Length::Fixed(200.0)).class(theme::Container::Background).into()));
+                }
+                Some(BarMenu::Chapters) => {
+                    let mut menu = column::with_capacity(self.chapters.len() + 1).spacing(2).push(text::heading("Chapters"));
+                    let mut list = column::with_capacity(self.chapters.len()).spacing(2);
+                    for (n, (title, at)) in self.chapters.iter().enumerate() {
+                        list = list.push(item(video::chapter_label(title, *at, n + 1), self.chapter == n as i64, Message::PickChapter(n as i64)));
+                    }
+                    menu = menu.push(scrollable(list).height(Length::Fixed(240.0)));
+                    overlay = overlay.push(float_right(container(menu).padding(8).width(Length::Fixed(320.0)).class(theme::Container::Background).into()));
+                }
+                Some(kind @ (BarMenu::Audio | BarMenu::Subtitles | BarMenu::Video)) => {
+                    let (tk, title, list) = match kind {
+                        BarMenu::Audio => (engine::TrackKind::Audio, "Audio tracks", &audio),
+                        BarMenu::Video => (engine::TrackKind::Video, "Video tracks", &videos),
+                        _ => (engine::TrackKind::Subtitle, "Subtitles", &subs),
+                    };
+                    let mut menu = column::with_capacity(list.len() + 2).spacing(2).push(text::heading(title));
+                    if tk == engine::TrackKind::Subtitle {
+                        menu = menu.push(item("Off".to_string(), !subs.iter().any(|t| t.selected), Message::PickTrack(tk, None)));
+                    }
+                    for (n, t) in list.iter().enumerate() {
+                        menu = menu.push(item(video::track_label(t, n + 1), t.selected, Message::PickTrack(tk, Some(t.id))));
+                    }
+                    overlay = overlay.push(float_right(container(menu).padding(8).width(Length::Fixed(280.0)).class(theme::Container::Background).into()));
+                }
+                None => {}
+            }
+            overlay = overlay.push(container(row::with_capacity(3).push(container(bar).width(Length::Fill)).push(buttons).push(exit).align_y(Alignment::Center)).class(theme::Container::Background));
+            layers = layers.push(lapin_ux_ui::a11y::group("Video controls", overlay));
+        }
+        layers.width(Length::Fill).height(Length::Fill).into()
+    }
+
     fn queue_panel(&self) -> Element<'_, Message> {
         let mut col = column::with_capacity(self.queue.len() + 1).spacing(2).push(text::heading("Queue"));
         if self.queue.is_empty() {
@@ -1243,7 +1839,7 @@ impl App {
 impl App {
     /// What the desktop's media controls should show.
     fn mpris_state(&self) -> mpris::State {
-        let has_media = self.engine.is_some() && self.index.is_some();
+        let has_media = self.active().is_some() && self.playing.is_some();
         mpris::State {
             has_media,
             playing: has_media && !self.now.paused,
@@ -1262,7 +1858,7 @@ impl App {
             Cmd::PlayPause => return self.update_cmd(Message::PlayPause),
             Cmd::Play | Cmd::Pause => {
                 let want_paused = c == Cmd::Pause;
-                if self.index.is_none() {
+                if self.playing.is_none() {
                     if !want_paused {
                         return self.update_cmd(Message::PlayPause);
                     }
@@ -1274,12 +1870,12 @@ impl App {
             Cmd::Prev => return self.do_action(Action::Prev),
             Cmd::Stop => return self.do_action(Action::Stop),
             Cmd::SeekBy(d) => {
-                if let Some(e) = &self.engine {
+                if let Some(e) = self.active() {
                     e.seek_by(d);
                 }
             }
             Cmd::SeekTo(t) => {
-                if let Some(e) = &self.engine {
+                if let Some(e) = self.active() {
                     e.seek_to(t);
                     self.now.pos = t;
                 }
@@ -1297,7 +1893,106 @@ impl App {
 impl App {
     fn handle(&mut self, message: Message) -> Task<Message> {
         match message {
-            Message::Engine(e) => self.engine_event(e),
+            Message::Engine(e) => {
+                // while a video plays the music engine only reports itself and the outputs
+                use engine::Event as E;
+                if (!self.video_on && self.waiting.is_none()) || matches!(e, E::Ready(_) | E::Failed(_) | E::Devices(_) | E::Device(_)) {
+                    self.engine_event(e);
+                }
+            }
+            Message::Video(out) => self.video_out(out),
+            Message::Activity => self.last_activity = std::time::Instant::now(),
+            Message::Tick => {}
+            Message::ToggleFullscreen => return self.set_fullscreen(!self.fullscreen),
+            Message::LeaveFullscreen => return self.set_fullscreen(false),
+            Message::Bar(m) => {
+                self.bar_menu = if self.bar_menu == Some(m) { None } else { Some(m) };
+                self.last_activity = std::time::Instant::now();
+            }
+            Message::Tune(t, dir) => {
+                if let (Some(i), Some(e)) = (TUNES.iter().position(|x| *x == t), &self.video) {
+                    self.tune[i] = t.step(self.tune[i], dir);
+                    e.set(t.property(), json!(self.tune[i]));
+                }
+                self.last_activity = std::time::Instant::now();
+            }
+            Message::PickTrack(kind, id) => {
+                self.bar_menu = None;
+                if let Some(e) = &self.video {
+                    let prop = match kind {
+                        engine::TrackKind::Audio => "aid",
+                        engine::TrackKind::Subtitle => "sid",
+                        engine::TrackKind::Video => "vid",
+                    };
+                    e.set(prop, match id { Some(i) => json!(i), None => json!("no") });
+                }
+            }
+            Message::PickChapter(c) => {
+                self.bar_menu = None;
+                if let Some(e) = &self.video {
+                    e.set("chapter", json!(c));
+                }
+            }
+            Message::SetSpeed(v) => {
+                self.bar_menu = None;
+                if let Some(e) = &self.video {
+                    e.set("speed", json!(v));
+                }
+            }
+            Message::AbLoop => {
+                if let Some(e) = &self.video {
+                    e.command(vec![json!("ab-loop")]);
+                }
+                self.last_activity = std::time::Instant::now();
+            }
+            Message::CycleAspect => {
+                self.aspect = video::next_index(self.aspect, video::ASPECTS.len());
+                if let Some(e) = &self.video {
+                    e.set("video-aspect-override", json!(video::ASPECTS[self.aspect].1));
+                }
+                self.last_activity = std::time::Instant::now();
+            }
+            Message::CycleEncoding => {
+                self.encoding = video::next_index(self.encoding, video::ENCODINGS.len());
+                if let Some(e) = &self.video {
+                    e.set("sub-codepage", json!(video::ENCODINGS[self.encoding].1));
+                    // the new encoding only applies to files read afterwards
+                    e.command(vec![json!("sub-reload")]);
+                }
+                self.last_activity = std::time::Instant::now();
+            }
+            Message::Rotate => {
+                self.rotation = video::rotate_next(self.rotation);
+                self.apply_filter();
+                self.last_activity = std::time::Instant::now();
+            }
+            Message::Colour(i, dir) => {
+                if let Some(value) = self.colours.get_mut(i) {
+                    *value = video::colour_step(*value, dir);
+                }
+                self.apply_filter();
+                self.last_activity = std::time::Instant::now();
+            }
+            Message::CycleScaling => {
+                let next = (video::scaling_index(&self.settings.scaling) + 1) % video::SCALINGS.len();
+                self.settings.scaling = video::SCALINGS[next].0.to_string();
+                self.save_settings();
+                self.apply_picture_settings();
+                self.last_activity = std::time::Instant::now();
+            }
+            Message::FrameStep(forward) => {
+                if let Some(e) = &self.video {
+                    e.command(vec![json!(if forward { "frame-step" } else { "frame-back-step" })]);
+                }
+                self.last_activity = std::time::Instant::now();
+            }
+            Message::SubColor(n) => {
+                if let (Some((_, value)), Some(e)) = (video::SUB_COLORS.get(n), &self.video) {
+                    self.sub_color = n;
+                    e.set("sub-color", json!(value));
+                }
+                self.last_activity = std::time::Instant::now();
+            }
             Message::Mpris(c) => return self.mpris_cmd(c),
             Message::Menu(m) => self.menu = if self.menu == Some(m) { None } else { Some(m) },
             Message::Do(a) => {
@@ -1333,7 +2028,7 @@ impl App {
             }
             Message::SeekDrag(v) => self.drag = Some(v),
             Message::SeekRelease => {
-                if let (Some(v), Some(e)) = (self.drag.take(), &self.engine) {
+                if let (Some(v), Some(e)) = (self.drag.take(), self.active()) {
                     e.seek_to(f64::from(v) * self.now.dur);
                     self.now.pos = f64::from(v) * self.now.dur;
                 }
@@ -1362,8 +2057,27 @@ impl App {
                     self.covers = found.into_iter().map(|(dir, png)| (dir, widget::image::Handle::from_path(png))).collect();
                 }
             }
+            Message::Toggle(Switch::GpuVideo) => {
+                self.settings.gpu_video = !self.settings.gpu_video;
+                self.save_settings();
+                // the video engine restarts with the new choice, so stop what it was playing
+                self.video = None;
+                self.video_failed = false;
+                self.fallback = None;
+                if self.video_on {
+                    self.finish_playback();
+                    self.notice = Some("Video stopped to apply the graphics card setting.".to_string());
+                }
+            }
+            Message::Toggle(Switch::Deinterlace) => {
+                self.settings.deinterlace = !self.settings.deinterlace;
+                self.save_settings();
+                self.apply_picture_settings();
+                self.last_activity = std::time::Instant::now();
+            }
             Message::Toggle(sw) => {
                 match sw {
+                    Switch::GpuVideo | Switch::Deinterlace => {}
                     Switch::UseTags => self.settings.use_tags = !self.settings.use_tags,
                     Switch::ShowCovers => self.settings.show_covers = !self.settings.show_covers,
                 }
@@ -1393,8 +2107,8 @@ impl App {
                     *v = s;
                 }
             }
-            Message::Picked(job, r) => {
-                self.picked(job, r);
+            Message::Picked(job, playback, r) => {
+                self.picked(job, playback, r);
                 if std::mem::take(&mut self.scan_wanted) {
                     return self.start_scan();
                 }
@@ -1440,7 +2154,7 @@ impl App {
                 }
             }
             Message::SetDevice(name) => {
-                if let Some(e) = &self.engine {
+                for e in [&self.engine, &self.video].into_iter().flatten() {
                     e.set("audio-device", json!(name));
                 }
                 if let Some(dir) = device_path().parent() {
@@ -1459,8 +2173,12 @@ impl App {
                 }
             }
             Message::Shutdown => {
-                if let Some(e) = &self.engine {
+                let mut any = false;
+                for e in [&self.engine, &self.video].into_iter().flatten() {
                     e.command(vec![json!("quit")]);
+                    any = true;
+                }
+                if any {
                     std::thread::sleep(std::time::Duration::from_millis(150));
                 }
             }
@@ -1497,6 +2215,7 @@ impl cosmic::Application for App {
             search: String::new(),
             queue: Vec::new(),
             index: None,
+            playing: None,
             station: None,
             show_queue: false,
             hide_video_queue: false,
@@ -1513,6 +2232,8 @@ impl cosmic::Application for App {
             muted: false,
             drag: None,
             ask: None,
+            playback: 0,
+            fallback: None,
             new_station: None,
             about: false,
             start,
@@ -1525,12 +2246,38 @@ impl cosmic::Application for App {
                 .map(|m| m.into_iter().filter(|(k, _)| !k.contains("://")).collect())
                 .unwrap_or_default(),
             awaiting_start: false,
+            waiting: None,
             fail_streak: 0,
             confirmed_pos: 0.0,
             stations_error: false,
             settings: settings::Settings::load(),
             covers: std::collections::HashMap::new(),
             scan_id: 0,
+            video: None,
+            video_failed: false,
+            video_on: false,
+            begun: false,
+            frame: None,
+            video_size: std::sync::Arc::new(std::sync::atomic::AtomicU64::new(video::pack_size(0, 0))),
+            last_activity: std::time::Instant::now(),
+            fullscreen: false,
+            media_tracks: Vec::new(),
+            bar_menu: None,
+            chapters: Vec::new(),
+            chapter: -1,
+            loop_a: false,
+            loop_b: false,
+            speed: 1.0,
+            sub_color: 0,
+            aspect: 0,
+            encoding: 0,
+            rotation: 0,
+            frame_rotation: 0,
+            track_rotation: 0,
+            colours: [0; 5],
+            sent_filter: Some(String::new()),
+            filter_seq: 0,
+            tune: TUNES.map(video::Tune::default_value),
         };
         match library::load_stations() {
             Ok(list) => app.stations = list,
@@ -1552,7 +2299,16 @@ impl cosmic::Application for App {
     }
 
     fn subscription(&self) -> Subscription<Message> {
-        Subscription::batch([engine::subscription().map(Message::Engine), mpris::subscription().map(Message::Mpris)])
+        let mut subs = vec![
+            engine::subscription().map(Message::Engine),
+            mpris::subscription().map(Message::Mpris),
+            video::subscription(self.settings.gpu_video, self.video_size.clone()).map(Message::Video),
+        ];
+        if self.video_on {
+            subs.push(cosmic::iced::event::listen_with(key_message));
+            subs.push(cosmic::iced::time::every(std::time::Duration::from_millis(500)).map(|_| Message::Tick));
+        }
+        Subscription::batch(subs)
     }
 
     fn on_app_exit(&mut self) -> Option<Message> {
@@ -1560,16 +2316,32 @@ impl cosmic::Application for App {
     }
 
     fn update(&mut self, message: Message) -> Task<Message> {
-        let task = self.handle(message);
+        let mut task = self.handle(message);
+        // full screen is only for the picture, and a typed prompt needs the window
+        if self.fullscreen && (!self.video_on || self.ask.is_some()) {
+            task = Task::batch([task, self.set_fullscreen(false)]);
+        }
+        // the mini player has no room for the prompt; resize after any full screen exit
+        if self.mini && self.ask.is_some() {
+            task = task.chain(self.do_action(Action::ToggleMini));
+        }
         mpris::publish(self.mpris_state());
         task
     }
 
     fn view(&self) -> Element<'_, Message> {
+        if self.fullscreen && self.video_on {
+            let mut page = column::with_capacity(2);
+            if let Some(msg) = &self.notice {
+                page = page.push(container(text::body(msg.clone())).padding([4, 16]));
+            }
+            page = page.push(self.video_page());
+            return container(lapin_ux_ui::a11y::group("Video", page)).width(Length::Fill).height(Length::Fill).into();
+        }
         if self.mini {
             let back = button::standard("Full player").on_press(Message::Do(Action::ToggleMini));
-            let mut page = column::with_capacity(3).push(self.transport());
-            if let Some(msg) = self.problem.as_ref().or(self.notice.as_ref()) {
+            let mut page = column::with_capacity(4).push(self.transport());
+            for msg in self.messages() {
                 page = page.push(container(text::body(msg.clone())).padding([4, 16]));
             }
             return container(lapin_ux_ui::a11y::group("Mini player", page.push(container(back).padding([0, 16, 6, 16])))).width(Length::Fill).height(Length::Fill).into();
@@ -1581,12 +2353,21 @@ impl cosmic::Application for App {
             Section::Songs => self.track_rows(self.visible_tracks(Kind::Audio)),
             Section::Favourites => self.track_rows(self.tracks.iter().filter(|t| self.favourites.contains(&t.path.to_string_lossy().into_owned()) && library::matches(t, &self.search)).collect()),
             Section::Videos => {
-                let list = self.track_rows(self.visible_tracks(Kind::Video));
-                // while a video plays, its playlist sits beside the list (the picture is in mpv's own window)
-                if self.inline_queue() {
-                    row::with_capacity(2).push(container(list).width(Length::Fill)).push(self.queue_panel()).into()
+                if self.video_on {
+                    // the picture, with the playlist beside it
+                    let mut r = row::with_capacity(2).push(container(self.video_page()).width(Length::Fill).height(Length::Fill));
+                    if self.inline_queue() {
+                        r = r.push(self.queue_panel());
+                    }
+                    r.into()
                 } else {
-                    list
+                    let list = self.track_rows(self.visible_tracks(Kind::Video));
+                    // without the in-window player the picture is in mpv's own window
+                    if self.inline_queue() {
+                        row::with_capacity(2).push(container(list).width(Length::Fill)).push(self.queue_panel()).into()
+                    } else {
+                        list
+                    }
                 }
             }
             Section::Radio => self.radio(),
@@ -1600,8 +2381,8 @@ impl cosmic::Application for App {
         if self.show_devices {
             main = main.push(self.device_panel());
         }
-        let mut page = column::with_capacity(6).push(self.menu_bar()).push(self.transport());
-        if let Some(msg) = self.problem.as_ref().or(self.notice.as_ref()) {
+        let mut page = column::with_capacity(7).push(self.menu_bar()).push(self.transport());
+        for msg in self.messages() {
             page = page.push(container(text::body(msg.clone())).padding([4, 16]));
         }
         if let Some((kind, value)) = &self.ask {
@@ -1621,6 +2402,40 @@ impl cosmic::Application for App {
     }
 }
 
+/// What a key or the mouse means while a video is shown. Other keys count as
+/// activity, so the control bar comes back.
+fn key_message(event: cosmic::iced::Event, status: cosmic::iced::event::Status, _id: cosmic::iced::window::Id) -> Option<Message> {
+    use cosmic::iced::{Event, keyboard, mouse};
+    match event {
+        Event::Mouse(mouse::Event::CursorMoved { .. }) => Some(Message::Activity),
+        Event::Keyboard(keyboard::Event::KeyPressed { key, modifiers, .. }) if status == cosmic::iced::event::Status::Ignored => Some(key_to_message(&key, modifiers.is_empty())),
+        _ => None,
+    }
+}
+
+fn key_to_message(key: &cosmic::iced::keyboard::Key, plain: bool) -> Message {
+    use cosmic::iced::keyboard::{Key, key::Named};
+    match key {
+        Key::Named(Named::Escape) => Message::LeaveFullscreen,
+        Key::Character(c) if plain && c.eq_ignore_ascii_case("f") => Message::ToggleFullscreen,
+        _ => Message::Activity,
+    }
+}
+
+#[cfg(test)]
+mod key_tests {
+    use super::*;
+    use cosmic::iced::keyboard::{Key, key::Named};
+
+    #[test]
+    fn keys_map_to_fullscreen_and_activity() {
+        assert!(matches!(key_to_message(&Key::Named(Named::Escape), true), Message::LeaveFullscreen));
+        assert!(matches!(key_to_message(&Key::Character("F".into()), true), Message::ToggleFullscreen));
+        assert!(matches!(key_to_message(&Key::Character("f".into()), false), Message::Activity));
+        assert!(matches!(key_to_message(&Key::Named(Named::Enter), true), Message::Activity));
+    }
+}
+
 fn main() -> cosmic::iced::Result {
     lapin_ux_core::crash::install("lapin-ux-media-player");
     tracing_subscriber::fmt()
@@ -1637,6 +2452,103 @@ fn main() -> cosmic::iced::Result {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn videos_wait_for_the_video_engine_and_fall_back_only_when_it_failed() {
+        // (video file, video ready, video failed, music process still starting)
+        assert_eq!(route(true, true, false, false), Route::Video);
+        assert_eq!(route(true, true, false, true), Route::Video);
+        assert_eq!(route(true, false, false, false), Route::Wait);
+        assert_eq!(route(true, false, false, true), Route::Wait);
+        assert_eq!(route(true, false, true, true), Route::Wait);
+        assert_eq!(route(true, false, true, false), Route::Music);
+        // music is never held back
+        assert_eq!(route(false, false, false, true), Route::Music);
+        assert_eq!(route(false, true, false, false), Route::Music);
+    }
+
+    #[test]
+    fn a_video_still_reopens_after_the_queue_was_cleared() {
+        let (mut app, _) = <App as cosmic::Application>::init(Core::default(), Vec::new());
+        let item = Item::new("clip".into(), String::new(), "/videos/clip.mkv".into(), Kind::Video);
+        // playing in the window
+        app.queue = vec![item.clone()];
+        app.index = Some(0);
+        app.playing = Some(item);
+        app.video_on = true;
+        let _ = app.do_action(Action::ClearQueue);
+        app.video_gone("test");
+        // no music engine has started here, so the same play is held for it
+        assert_eq!(app.waiting, Some(false));
+        assert_eq!(app.playing.as_ref().map(|i| i.target.as_str()), Some("/videos/clip.mkv"));
+        assert_eq!(app.index, None);
+        assert!(app.queue.is_empty());
+    }
+
+    fn app(start: Vec<String>) -> App {
+        <App as cosmic::Application>::init(Core::default(), start).0
+    }
+
+    #[test]
+    fn a_new_video_does_not_show_the_last_picture() {
+        let mut app = app(Vec::new());
+        let (video, _commands) = engine::Engine::channel();
+        app.video = Some(video);
+        let pending = std::sync::Arc::default();
+        let frame = || video::Out::Frame(cosmic::widget::image::Handle::from_rgba(1, 1, vec![0; 4]), video::Ticket::take(&pending));
+        let item = |n: &str| Item::new(n.into(), String::new(), format!("/videos/{n}.mkv"), Kind::Video);
+        app.start_item(None, item("a"), false);
+        app.engine_event(engine::Event::Started);
+        app.video_out(frame());
+        assert!(app.frame.is_some());
+        app.start_item(None, item("b"), false);
+        assert!(app.video_on && app.frame.is_none());
+        // one still on its way from the first video
+        app.video_out(frame());
+        assert!(app.frame.is_none());
+        app.engine_event(engine::Event::Started);
+        app.video_out(frame());
+        assert!(app.frame.is_some());
+    }
+
+    #[test]
+    fn a_launch_video_plays_when_the_music_engine_failed() {
+        for failure_first in [true, false] {
+            // an address, so the test never writes the play counts to disk
+            let mut app = app(vec!["https://example.org/clip.mkv".into()]);
+            let (video, _commands) = engine::Engine::channel();
+            let ready = video::Out::Event(engine::Event::Ready(video));
+            if failure_first {
+                app.engine_event(engine::Event::Failed("no mpv".into()));
+                app.video_out(ready);
+            } else {
+                app.video_out(ready);
+                app.engine_event(engine::Event::Failed("no mpv".into()));
+            }
+            assert!(app.video_on);
+            assert_eq!(app.playing.as_ref().map(|i| i.target.as_str()), Some("https://example.org/clip.mkv"));
+        }
+    }
+
+    #[test]
+    fn media_keys_still_reach_a_video_after_the_queue_was_cleared() {
+        let mut app = app(Vec::new());
+        let (video, mut commands) = engine::Engine::channel();
+        app.video = Some(video);
+        let item = Item::new("clip".into(), String::new(), "/videos/clip.mkv".into(), Kind::Video);
+        app.queue = vec![item.clone()];
+        app.start_item(Some(0), item, false);
+        let _ = app.do_action(Action::ClearQueue);
+        assert!(app.mpris_state().has_media);
+        // something added afterwards does not take over from what is on
+        app.queue.push(Item::new("next".into(), String::new(), "/videos/next.mkv".into(), Kind::Video));
+        while commands.try_recv().is_ok() {}
+        let _ = app.mpris_cmd(mpris::Cmd::Pause);
+        let sent: Vec<_> = std::iter::from_fn(|| commands.try_recv().ok()).collect();
+        assert_eq!(sent.len(), 1);
+        assert_eq!(sent[0].0[0], json!("cycle"));
+        assert_eq!(app.playing.as_ref().map(|i| i.target.as_str()), Some("/videos/clip.mkv"));
+    }
 
     #[test]
     fn file_addresses_are_decoded() {
