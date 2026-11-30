@@ -427,7 +427,26 @@ const OBSERVED: &[(&str, Kind)] = &[
     ("current-tracks/video/demux-rotation", Kind::Double),
     ("metadata/by-key/Artist", Kind::Text),
     ("metadata/by-key/Album", Kind::Text),
+    // the statistics (info::STATS)
+    ("file-format", Kind::Text),
+    ("video-codec", Kind::Text),
+    ("video-params/w", Kind::Text),
+    ("video-params/h", Kind::Text),
+    ("container-fps", Kind::Text),
+    ("video-bitrate", Kind::Text),
+    ("frame-drop-count", Kind::Text),
+    ("decoder-frame-drop-count", Kind::Text),
+    ("audio-codec-name", Kind::Text),
+    ("audio-params/samplerate", Kind::Text),
+    ("audio-params/channel-count", Kind::Text),
+    ("audio-bitrate", Kind::Text),
 ];
+
+/// Whether the window follows this property.
+#[cfg(test)]
+pub(crate) fn observes(name: &str) -> bool {
+    OBSERVED.iter().any(|(n, _)| *n == name)
+}
 
 // ---- libmpv thread ----------------------------------------------------------
 
@@ -657,6 +676,9 @@ impl Player {
                     let p = unsafe { &*(ev.data as *const ffi::mpv_event_property) };
                     let name = unsafe { CStr::from_ptr(p.name) }.to_string_lossy().into_owned();
                     let value = unsafe { read_value(p) };
+                    for e in map_property(&name, &value) {
+                        let _ = out.out.send(Out::Event(e));
+                    }
                     if name == "hwdec-current" {
                         let now = value.as_str().unwrap_or("");
                         // Only while a file is open does "no" mean the card was refused.
@@ -665,10 +687,6 @@ impl Player {
                                 self.retried = true;
                             }
                             self.set_hwdec(&next);
-                        }
-                    } else {
-                        for e in map_property(&name, &value) {
-                            let _ = out.out.send(Out::Event(e));
                         }
                     }
                 }

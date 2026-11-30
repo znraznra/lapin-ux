@@ -33,7 +33,7 @@ Lapin UX is built so there is nothing to learn: the taskbar, Start menu with sea
 - **How things behave.** Click to open or minimise, right-click for recent files, drag to snap, Alt+Tab with live thumbnails.
 - **Keys you already know.** Alt+Tab, Alt+F4, Ctrl+Shift+Esc, Ctrl+Alt+Del and the Super key shortcuts.
 - **No setup chores.** One installer, everyday tasks in Settings instead of config files.
-- **Music and video.** An offline Media Player for your music and playlists, the radio stations you add, and video with subtitle and picture controls.
+- **Music and video.** An offline Media Player for your music and playlists, the radio stations you add, and video with subtitle and picture controls. It has full menus, a right-click menu on video, file details and tag editing.
 - **Safe to try.** It lives next to your other desktops and puts everything back when you remove it.
 
 [See it in screenshots →](docs/SCREENSHOTS.md)

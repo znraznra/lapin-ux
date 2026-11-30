@@ -26,7 +26,36 @@ When libmpv cannot start, video falls back to this process and opens in mpv's ow
 - Genre, year, composer, album artist, disc and track number come from the tags. Without tags, or with tag reading switched off, those lists stay empty.
 - Searching shows matching songs.
 
-The menu bar has File, Edit, Media, View, Controls, Playlist, Window and Help. The window follows the system light or dark theme and does not set a theme of its own.
+The window follows the system light or dark theme and does not set a theme of its own.
+
+## Menus
+
+The menu bar has File, Edit, Media, View, Controls, Playlist, Window and Help (`menus.rs`). Items that can't be used right now are greyed out, items that are on have a tick, and some open a second list. Escape closes an open menu before it closes the details panel or leaves full screen.
+
+- **File:** open a file or folder, add a folder to the library, import and export stations, quit.
+- **Edit:** select all, rename or delete the open playlist, tags and cover art, add a radio station, preferences.
+- **Media:** open a file, folder or web address, open a disc or device (audio CD, DVD, Blu-ray disc, camera), recent files, add to a playlist, save the queue as a playlist, properties, tags and cover art, show in Explorer.
+- **View:** library, now playing, video, mini player, full screen, show or hide the sidebar and the queue, output device, statistics.
+- **Controls:** play, stop, previous, next, jumps of 10 seconds and 1 minute, go to a time, chapters, speed, A-B loop, repeat, shuffle, frame steps, volume and mute, audio and subtitle tracks, add a subtitle file, audio and subtitle delay.
+- **Playlist:** new playlist, add to a playlist, import a playlist file, save the queue, play next, play later, clear the queue.
+- **Window:** minimise, maximise, mini player, full screen, close.
+- **Help:** about.
+
+A right click on the video picture opens a second menu at the pointer with playback, speed, chapters, audio, subtitles and picture lists, full screen, mini player, queue, statistics, properties and show in Explorer.
+
+Show in Explorer asks the file manager (`org.freedesktop.FileManager1`) to select the file, and opens the folder with `xdg-open` when none answers.
+
+## Properties, statistics and tags
+
+All three are in `info.rs`. They act on the one selected item, or on what's playing when nothing is selected.
+
+- **Properties** lists the address or path, the tags, and what `ffprobe` reports about the format and each stream. For a stream it lists what is already known, without opening the address a second time.
+- **Statistics** shows format, codecs, size, frame rate, hardware decoding and bitrates from mpv, over the picture or under the transport bar.
+- **Tags and cover art** edits title, artist, album, album artist, genre, composer, date, track and disc in MP3, M4A, FLAC, Ogg (`.ogg`, `.oga`) and Opus files. A cover (JPEG or PNG, up to 20 MB) can be set or removed in MP3, M4A and FLAC files.
+
+Saving never writes into the original. `ffmpeg` copies the streams into a new file in the same folder, and it replaces the original only when the sound is identical, the tags read back as typed, the cover count is right and the original didn't change meanwhile. Read-only files, files with a second name (hard links) and Ogg files that hold a picture or video are refused. The library is scanned again after a save.
+
+Limits: custom tag frames and extended file attributes may be dropped by a save, a picture file in the folder is still shown instead of the cover inside the file, and the names shown for the item that's playing change the next time it's played.
 
 ## How it works
 
@@ -89,6 +118,10 @@ Video needs a real display with a video file: picture appears inside the window 
 
 The filter graphs were checked for syntax with `ffmpeg` only. The rotation direction, rotated files with non-square pixels, mirrored files and the refresh of a paused frame have not been seen on screen.
 
+Menus and tags, not yet seen on a screen: each menu bar menu opens under its name and its second lists stay inside the window, also in a narrow window. A right click on the picture opens the video menu at the pointer, near each edge too, and Escape closes it. Show in Explorer selects the file. Statistics stays readable over bright and dark video. On a copy of a song, change a tag and the cover, save, and check that the library shows the change and the song still plays.
+
 ## Not yet
 
-Zero-copy video (see above).
+- Zero-copy video (see above).
+- Always on top: no way for an app to ask for it was found, so the View menu doesn't offer it.
+- Audio equaliser: left out for now.

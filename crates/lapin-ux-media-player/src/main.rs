@@ -6,7 +6,9 @@
 
 mod catalog;
 mod engine;
+mod info;
 mod library;
+mod menus;
 mod mpris;
 mod pages;
 mod pick;
@@ -18,10 +20,12 @@ mod video;
 use std::path::{Path, PathBuf};
 
 use cosmic::app::{Settings, Task};
-use cosmic::iced::{Alignment, Length, Size, Subscription};
+use cosmic::iced::{Alignment, Length, Point, Size, Subscription};
 use cosmic::widget::{self, button, column, container, icon, row, scrollable, slider, text, text_input};
 use cosmic::{ApplicationExt, Core, Element, theme};
 use serde_json::json;
+
+use menus::{Menu, MenuId};
 
 use library::{Kind, Station, Track};
 
@@ -86,58 +90,6 @@ impl Section {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum MenuId {
-    File,
-    Edit,
-    Media,
-    View,
-    Controls,
-    Playlist,
-    Window,
-    Help,
-}
-
-impl MenuId {
-    const ALL: [MenuId; 8] =
-        [MenuId::File, MenuId::Edit, MenuId::Media, MenuId::View, MenuId::Controls, MenuId::Playlist, MenuId::Window, MenuId::Help];
-    fn label(self) -> &'static str {
-        match self {
-            MenuId::File => "File",
-            MenuId::Edit => "Edit",
-            MenuId::Media => "Media",
-            MenuId::View => "View",
-            MenuId::Controls => "Controls",
-            MenuId::Playlist => "Playlist",
-            MenuId::Window => "Window",
-            MenuId::Help => "Help",
-        }
-    }
-    fn items(self) -> &'static [(&'static str, Action)] {
-        use Action::*;
-        match self {
-            MenuId::File => &[("Open file...", Pick(pick::Job::File)), ("Open folder...", Pick(pick::Job::Folder)), ("Open web address...", Prompt(Ask::Open)), ("Settings", Show(Section::Settings)), ("Quit", Quit)],
-            MenuId::Edit => &[("Add radio station...", AddStation), ("Import stations...", Pick(pick::Job::Stations)), ("Export stations...", Pick(pick::Job::SaveStations))],
-            MenuId::Media => &[("Play / Pause", PlayPause), ("Stop", Stop), ("Next", Next), ("Previous", Prev)],
-            MenuId::View => &[("Show queue", ToggleQueue), ("Output device", ToggleDevices), ("Mini player", ToggleMini), ("Songs", Show(Section::Songs)), ("Videos", Show(Section::Videos)), ("Radio", Show(Section::Radio))],
-            MenuId::Controls => &[
-                ("Jump back 10 seconds", Back10),
-                ("Jump forward 10 seconds", Fwd10),
-                ("Faster", Faster),
-                ("Slower", Slower),
-                ("Normal speed", NormalSpeed),
-                ("Frame step", FrameStep),
-                ("Louder", VolUp),
-                ("Quieter", VolDown),
-                ("Mute", Mute),
-            ],
-            MenuId::Playlist => &[("Open playlist...", Pick(pick::Job::Playlist)), ("Save queue as playlist...", Pick(pick::Job::SavePlaylist)), ("Clear queue", ClearQueue)],
-            MenuId::Window => &[("Full screen video", Fullscreen)],
-            MenuId::Help => &[("About Lapin Media Player", About)],
-        }
-    }
-}
-
 /// Right-aligns a panel above the video control bar.
 fn float_right(panel: Element<'_, Message>) -> widget::Container<'_, Message, cosmic::Theme> {
     container(panel).width(Length::Fill).align_x(Alignment::End).padding([0, 8])
@@ -174,6 +126,8 @@ enum Ask {
     RenamePlaylist(u64),
     /// A subtitle file, for the playback it was asked during.
     Subtitles(u64),
+    /// A time in what is playing.
+    GoTo,
 }
 
 impl Ask {
@@ -188,6 +142,7 @@ impl Ask {
             Ask::Subtitles(_) => "Subtitle file (.srt, .ass, .vtt, .sub)",
             Ask::NewPlaylist => "Name of the new playlist",
             Ask::RenamePlaylist(_) => "New name for the playlist",
+            Ask::GoTo => "Time to go to, such as 1:23 or 83",
         }
     }
 }
@@ -212,13 +167,19 @@ enum Action {
     Faster,
     Slower,
     NormalSpeed,
-    FrameStep,
     VolUp,
     VolDown,
     Mute,
     ClearQueue,
     Fullscreen,
     About,
+    Back60,
+    Fwd60,
+    NowPlaying,
+    ToggleSidebar,
+    ShowInFolder,
+    Minimise,
+    Maximise,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -328,6 +289,8 @@ struct Now {
 enum Message {
     Engine(engine::Event),
     Video(video::Out),
+    /// Properties, tags, cover art and statistics.
+    Info(info::Msg),
     /// Mouse moved or a key was pressed over a playing video.
     Activity,
     ToggleFullscreen,
@@ -410,6 +373,20 @@ enum Message {
     ToggleFavourite(String),
     StationCancel,
     Shutdown,
+    /// The size of the picture area.
+    AreaSize(Size),
+    /// The pointer moved over the picture.
+    Pointer(Point),
+    /// A menu entry was chosen: the menu closes, then the message is handled.
+    Choose(Box<Message>),
+    CloseMenu,
+    SubMenu(Option<menus::Sub>),
+    OpenSource(usize),
+    PlayRecent(String),
+    SelectAll,
+    ClearSelection,
+    PlayNext,
+    PlayLater,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -429,7 +406,14 @@ struct App {
     scanning: bool,
     stations: Vec<Station>,
     section: Section,
-    menu: Option<MenuId>,
+    menu: Option<Menu>,
+    /// Where the right-click menu opens.
+    menu_at: Point,
+    /// Where the pointer last was over the picture, and the size of that area.
+    pointer: Point,
+    area: Size,
+    selection: Option<Vec<playlists::Song>>,
+    hide_sidebar: bool,
     search: String,
     queue: Vec<Item>,
     index: Option<usize>,
@@ -438,6 +422,16 @@ struct App {
     /// Station being played, so the star and the stream title can follow it.
     station: Option<usize>,
     show_queue: bool,
+    /// Properties or the tag editor, under the transport bar.
+    panel: Option<info::Panel>,
+    /// Tells a late answer for an earlier panel apart.
+    info_seq: u64,
+    /// Tags are being written.
+    saving: bool,
+    show_stats: bool,
+    /// What each engine last reported for the statistics, by mpv property.
+    stats_music: std::collections::BTreeMap<String, String>,
+    stats_video: std::collections::BTreeMap<String, String>,
     /// The person closed the playlist beside the video list.
     hide_video_queue: bool,
     /// A library folder was added, so the next message handler looks again.
@@ -861,6 +855,8 @@ impl App {
                 self.devices = d;
             }
             E::Device(d) => self.device = d,
+            // kept by `handle`, which knows which engine sent it
+            E::Stat(..) => {}
             E::Title(t) => {
                 if !t.is_empty() && (self.now.title.is_empty() || self.station.is_some()) {
                     self.now.title = t;
@@ -898,6 +894,7 @@ impl App {
             E::Ended { error: None } => self.step(true, true, false),
             E::Failed(why) => {
                 self.engine = None;
+                self.stats_music.clear();
                 self.problem = Some(why);
                 self.resume();
                 self.start_queue();
@@ -975,6 +972,7 @@ impl App {
     /// The video engine could not start or stopped: videos open in mpv's own window.
     fn video_gone(&mut self, why: &str) {
         self.video = None;
+        self.stats_video.clear();
         self.video_failed = true;
         let interrupted = if self.video_on { self.playing.take() } else { None };
         let at = self.index;
@@ -1072,11 +1070,12 @@ impl App {
             }
             Action::Show(s) => self.show_section(s),
             Action::Back10 => send(&|e| e.seek_by(-10.0)),
+            Action::Back60 => send(&|e| e.seek_by(-60.0)),
+            Action::Fwd60 => send(&|e| e.seek_by(60.0)),
             Action::Fwd10 => send(&|e| e.seek_by(10.0)),
             Action::Faster => send(&|e| e.command(vec![json!("multiply"), json!("speed"), json!(1.1)])),
             Action::Slower => send(&|e| e.command(vec![json!("multiply"), json!("speed"), json!(1.0 / 1.1)])),
             Action::NormalSpeed => send(&|e| e.set("speed", json!(1.0))),
-            Action::FrameStep => send(&|e| e.frame_step()),
             Action::VolUp => self.set_volume((self.volume + 5.0).min(130.0)),
             Action::VolDown => self.set_volume((self.volume - 5.0).max(0.0)),
             Action::Mute => {
@@ -1100,6 +1099,30 @@ impl App {
                 send(&|e| e.toggle("fullscreen"))
             }
             Action::About => self.about = !self.about,
+            Action::NowPlaying => {
+                if self.video_on {
+                    self.show_section(Section::Videos);
+                } else {
+                    self.show_queue = true;
+                    self.hide_video_queue = false;
+                }
+            }
+            Action::ToggleSidebar => self.hide_sidebar = !self.hide_sidebar,
+            Action::ShowInFolder => {
+                if let Some(path) = self.local_file() {
+                    return cosmic::iced::Task::future(menus::show_in_folder(path)).discard();
+                }
+            }
+            Action::Minimise => {
+                if let Some(id) = self.core.main_window_id() {
+                    return cosmic::iced::window::minimize(id, true);
+                }
+            }
+            Action::Maximise => {
+                if let Some(id) = self.core.main_window_id() {
+                    return cosmic::iced::window::toggle_maximize(id);
+                }
+            }
         }
         Task::none()
     }
@@ -1212,6 +1235,8 @@ impl App {
             Job::SavePlaylist => Ask::ExportPlaylist,
             Job::SaveStations => Ask::ExportStations,
             Job::Subtitles => Ask::Subtitles(playback),
+            // the tag editor asks for its own picture
+            Job::Cover => return,
         };
         match r {
             Ok(Some(path)) => self.apply_ask(kind, path),
@@ -1285,6 +1310,14 @@ impl App {
         }
     }
 
+    fn go_to(&mut self, typed: &str) {
+        match (menus::parse_time(typed), self.active()) {
+            (Some(at), Some(e)) => e.seek_to(at),
+            (None, _) => self.notice = Some("That time could not be read. Type it like 1:23 or 83.".into()),
+            _ => {}
+        }
+    }
+
     fn apply_ask(&mut self, kind: Ask, value: String) {
         if value.is_empty() {
             return;
@@ -1293,11 +1326,12 @@ impl App {
         match kind {
             Ask::NewPlaylist => return self.create_playlist(&value),
             Ask::RenamePlaylist(id) => return self.rename_playlist(id, &value),
+            Ask::GoTo => return self.go_to(&value),
             _ => {}
         }
         let path = expand_tilde(&open_target(&value));
         match kind {
-            Ask::NewPlaylist | Ask::RenamePlaylist(_) => {}
+            Ask::NewPlaylist | Ask::RenamePlaylist(_) | Ask::GoTo => {}
             Ask::LibraryFolder => self.add_library_folder(&path.to_string_lossy()),
             Ask::Subtitles(playback) if playback != self.playback => self.notice = Some(STALE_SUBTITLE.into()),
             Ask::Subtitles(_) => match (&self.video, path.is_file()) {
@@ -1414,22 +1448,6 @@ impl App {
     }
 
     // ---- views ----
-
-    fn menu_bar(&self) -> Element<'_, Message> {
-        let mut bar = row::with_capacity(8).spacing(2);
-        for m in MenuId::ALL {
-            bar = bar.push(button::text(m.label()).class(if self.menu == Some(m) { theme::Button::Suggested } else { theme::Button::Text }).on_press(Message::Menu(m)));
-        }
-        let mut col = column::with_capacity(2).push(bar);
-        if let Some(m) = self.menu {
-            let mut strip = row::with_capacity(9).spacing(2);
-            for (label, action) in m.items() {
-                strip = strip.push(button::text(*label).class(theme::Button::Standard).on_press(Message::Do(*action)));
-            }
-            col = col.push(strip);
-        }
-        container(col).padding([4, 8]).width(Length::Fill).into()
-    }
 
     fn transport(&self) -> Element<'_, Message> {
         let icon_btn = |name: &'static str, label: &'static str, msg: Message| button::icon(icon::from_name(name)).name(label).on_press(msg);
@@ -1668,9 +1686,15 @@ impl App {
             };
             container(inner).width(Length::Fill).height(Length::Fill).class(theme::Container::custom(|_| cosmic::iced::widget::container::Style { background: Some(cosmic::iced::Color::BLACK.into()), ..Default::default() })).into()
         });
-        let area = cosmic::widget::mouse_area(picture).on_move(|_| Message::Activity).on_double_click(Message::ToggleFullscreen);
-        let mut layers = cosmic::iced::widget::stack![area];
-        if show_bar || paused {
+        let area = cosmic::widget::mouse_area(picture)
+            .on_move(Message::Pointer)
+            .on_double_click(Message::ToggleFullscreen)
+            .on_right_press(Message::Menu(MenuId::Video));
+        // the statistics layer is always there, so the layers above it keep their place
+        let stats: Element<'_, Message> = if self.show_stats { self.stats_overlay() } else { column::with_capacity(0).into() };
+        let mut layers = cosmic::iced::widget::stack![area, stats];
+        // the bar stays while one of its menus, or the right-click menu, is open
+        if show_bar || paused || self.bar_menu.is_some() || self.menu.is_some() {
             let exit = button::icon(icon::from_name(if fullscreen { "view-restore-symbolic" } else { "view-fullscreen-symbolic" })).name(if fullscreen { "Leave full screen" } else { "Full screen" }).on_press(Message::ToggleFullscreen);
             let mut buttons = row::with_capacity(9).align_y(Alignment::Center);
             let loop_icon = if self.loop_a || self.loop_b { "media-playlist-repeat-symbolic" } else { "media-playlist-repeat-song-symbolic" };
@@ -1794,7 +1818,7 @@ impl App {
             overlay = overlay.push(container(row::with_capacity(3).push(container(bar).width(Length::Fill)).push(buttons).push(exit).align_y(Alignment::Center)).class(theme::Container::Background));
             layers = layers.push(lapin_ux_ui::a11y::group("Video controls", overlay));
         }
-        layers.width(Length::Fill).height(Length::Fill).into()
+        self.with_video_menu(layers).width(Length::Fill).height(Length::Fill).into()
     }
 
     fn queue_panel(&self) -> Element<'_, Message> {
@@ -1868,6 +1892,9 @@ impl App {
 impl App {
     fn handle(&mut self, message: Message) -> Task<Message> {
         match message {
+            Message::Engine(engine::Event::Stat(name, text)) => self.note_stat(false, name, text),
+            Message::Video(video::Out::Event(engine::Event::Stat(name, text))) => self.note_stat(true, name, text),
+            Message::Info(m) => return self.info_msg(m),
             Message::Engine(e) => {
                 // while a video plays the music engine only reports itself and the outputs
                 use engine::Event as E;
@@ -1879,7 +1906,40 @@ impl App {
             Message::Activity => self.last_activity = std::time::Instant::now(),
             Message::Tick => {}
             Message::ToggleFullscreen => return self.set_fullscreen(!self.fullscreen),
-            Message::LeaveFullscreen => return self.set_fullscreen(false),
+            Message::LeaveFullscreen => {
+                // Escape closes an open menu before it leaves full screen
+                if !self.close_menu_step() && self.panel.take().is_none() {
+                    return self.set_fullscreen(false);
+                }
+            }
+            Message::Pointer(at) => {
+                self.pointer = at;
+                self.last_activity = std::time::Instant::now();
+            }
+            Message::AreaSize(size) => self.area = size,
+            Message::SubMenu(sub) => {
+                if let Some(m) = &mut self.menu {
+                    m.sub = sub;
+                }
+            }
+            Message::CloseMenu => self.menu = None,
+            Message::Choose(chosen) => {
+                self.menu = None;
+                return self.handle(*chosen);
+            }
+            Message::OpenSource(at) => self.open_source(at),
+            Message::PlayRecent(path) => self.play_recent(&path),
+            Message::SelectAll => {
+                let songs = self.shown_songs();
+                self.selection = (!songs.is_empty()).then_some(songs);
+            }
+            Message::ClearSelection => self.selection = None,
+            ref m @ (Message::PlayNext | Message::PlayLater) => {
+                let next = matches!(m, Message::PlayNext);
+                let songs = self.chosen_songs();
+                self.queue_songs(songs, next);
+                self.selection = None;
+            }
             Message::Bar(m) => {
                 self.bar_menu = if self.bar_menu == Some(m) { None } else { Some(m) };
                 self.last_activity = std::time::Instant::now();
@@ -1910,12 +1970,12 @@ impl App {
             }
             Message::SetSpeed(v) => {
                 self.bar_menu = None;
-                if let Some(e) = &self.video {
+                if let Some(e) = self.active() {
                     e.set("speed", json!(v));
                 }
             }
             Message::AbLoop => {
-                if let Some(e) = &self.video {
+                if let Some(e) = self.active() {
                     e.command(vec![json!("ab-loop")]);
                 }
                 self.last_activity = std::time::Instant::now();
@@ -1956,7 +2016,7 @@ impl App {
                 self.last_activity = std::time::Instant::now();
             }
             Message::FrameStep(forward) => {
-                if let Some(e) = &self.video {
+                if let Some(e) = self.active() {
                     e.command(vec![json!(if forward { "frame-step" } else { "frame-back-step" })]);
                 }
                 self.last_activity = std::time::Instant::now();
@@ -1969,7 +2029,16 @@ impl App {
                 self.last_activity = std::time::Instant::now();
             }
             Message::Mpris(c) => return self.mpris_cmd(c),
-            Message::Menu(m) => self.menu = if self.menu == Some(m) { None } else { Some(m) },
+            Message::Menu(id) => {
+                let open = self.menu.is_some_and(|m| m.id == id);
+                if id == MenuId::Video {
+                    // a second right click moves the menu rather than closing it
+                    self.menu_at = self.pointer;
+                    self.bar_menu = None;
+                    self.last_activity = std::time::Instant::now();
+                }
+                self.menu = (!open || id == MenuId::Video).then_some(Menu { id, sub: None });
+            }
             Message::Do(a) => {
                 self.menu = None;
                 return self.do_action(a);
@@ -2002,6 +2071,7 @@ impl App {
             Message::RemoveSong(id, at) => self.change_playlists(|p| p.remove_song(id, at)),
             Message::Search(s) => {
                 self.search = s;
+                self.selection = None;
                 if !self.search.is_empty() && (!self.pages.is_empty() || matches!(self.section, Section::ListenNow | Section::MadeForYou)) {
                     self.show_section(Section::Songs);
                 }
@@ -2222,6 +2292,11 @@ impl cosmic::Application for App {
             stations: Vec::new(),
             section: Section::ListenNow,
             menu: None,
+            menu_at: Point::ORIGIN,
+            pointer: Point::ORIGIN,
+            area: Size::ZERO,
+            selection: None,
+            hide_sidebar: false,
             search: String::new(),
             queue: Vec::new(),
             index: None,
@@ -2294,6 +2369,12 @@ impl cosmic::Application for App {
                 .map(|m| m.into_iter().filter(|(k, _)| !k.contains("://")).collect())
                 .unwrap_or_default(),
             adding: None,
+            panel: None,
+            info_seq: 0,
+            saving: false,
+            show_stats: false,
+            stats_music: Default::default(),
+            stats_video: Default::default(),
             confirm_delete: None,
             colours: [0; 5],
             sent_filter: Some(String::new()),
@@ -2332,6 +2413,10 @@ impl cosmic::Application for App {
             mpris::subscription().map(Message::Mpris),
             video::subscription(self.settings.gpu_video, self.video_size.clone()).map(Message::Video),
         ];
+        // Escape also closes menus and panels when no video is shown
+        if (self.menu.is_some() || self.panel.is_some()) && !self.video_on {
+            subs.push(cosmic::iced::event::listen_with(key_message));
+        }
         if self.video_on {
             subs.push(cosmic::iced::event::listen_with(key_message));
             subs.push(cosmic::iced::time::every(std::time::Duration::from_millis(500)).map(|_| Message::Tick));
@@ -2345,12 +2430,17 @@ impl cosmic::Application for App {
 
     fn update(&mut self, message: Message) -> Task<Message> {
         let mut task = self.handle(message);
-        // full screen is only for the picture, and a typed prompt needs the window
-        if self.fullscreen && (!self.video_on || self.ask.is_some()) {
+        // the mini player has no menus, and the right-click menu goes with the picture
+        let picture = self.video_on && (self.fullscreen || (self.pages.is_empty() && self.section == Section::Videos));
+        if self.menu.is_some_and(|m| self.mini || (m.id == MenuId::Video && !picture)) {
+            self.menu = None;
+        }
+        // full screen is only for the picture, while prompts and the playlist chooser need the window
+        if self.fullscreen && (!self.video_on || self.ask.is_some() || self.adding.is_some() || self.panel.is_some()) {
             task = Task::batch([task, self.set_fullscreen(false)]);
         }
-        // the mini player has no room for the prompt; resize after any full screen exit
-        if self.mini && self.ask.is_some() {
+        // the mini player has no room for the prompt or a panel; resize after any full screen exit
+        if self.mini && (self.ask.is_some() || self.panel.is_some()) {
             task = task.chain(self.do_action(Action::ToggleMini));
         }
         mpris::publish(self.mpris_state());
@@ -2378,14 +2468,18 @@ impl cosmic::Application for App {
             Some(page) => self.page_view(page),
             None => self.section_view(),
         };
-        let mut main = row::with_capacity(3).push(self.sidebar()).push(container(body).width(Length::Fill).height(Length::Fill));
+        let mut main = row::with_capacity(4);
+        if !self.hide_sidebar {
+            main = main.push(self.sidebar());
+        }
+        main = main.push(container(body).width(Length::Fill).height(Length::Fill));
         if self.show_queue {
             main = main.push(self.queue_panel());
         }
         if self.show_devices {
             main = main.push(self.device_panel());
         }
-        let mut page = column::with_capacity(7).push(self.menu_bar()).push(self.transport());
+        let mut page = column::with_capacity(9).push(self.transport());
         for msg in self.messages() {
             page = page.push(container(text::body(msg.clone())).padding([4, 16]));
         }
@@ -2403,10 +2497,24 @@ impl cosmic::Application for App {
                 page = page.push(bar);
             }
         }
+        if let Some(bar) = self.selection_bar() {
+            page = page.push(bar);
+        }
         if self.about {
             page = page.push(container(text::caption("Lapin Media Player. Plays through mpv (GPL-2.0-or-later) and FFmpeg. Everything stays on this computer.")).padding([4, 16]));
         }
+        if let Some(panel) = self.info_panel() {
+            page = page.push(panel);
+        }
+        // the statistics lie over the picture, and are listed here when it is not on screen
+        let picture = self.video_on && self.pages.is_empty() && self.section == Section::Videos;
+        if self.show_stats && !picture {
+            page = page.push(container(self.stats_card()).padding([4, 16]));
+        }
         page = page.push(widget::divider::horizontal::default()).push(main);
+        // an open menu is drawn over everything under the bar
+        let below = self.with_bar_menu(page.into());
+        let page = column::with_capacity(2).push(self.menu_bar()).push(below);
         container(lapin_ux_ui::a11y::group("Media Player", page)).class(theme::Container::Background).width(Length::Fill).height(Length::Fill).into()
     }
 }
