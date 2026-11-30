@@ -693,11 +693,12 @@ impl App {
         let catalog = catalog::Catalog::build(&tracks);
         for page in &mut self.pages {
             let pages::Page::Album(key) = page else { continue };
-            if catalog.album(key).is_some() {
+            let Some(old) = self.catalog.album(key) else { continue };
+            let files: std::collections::HashSet<_> = old.tracks.iter().map(|&i| self.tracks[i].path.as_path()).collect();
+            // the key stays only while it still names some of the same files
+            if catalog.album(key).is_some_and(|a| a.tracks.iter().any(|&i| files.contains(tracks[i].path.as_path()))) {
                 continue;
             }
-            let Some(old) = self.catalog.album(key) else { continue };
-            let files = old.tracks.iter().map(|&i| self.tracks[i].path.as_path()).collect();
             if let Some(new) = catalog.album_holding(&tracks, &files) {
                 *key = new.key.clone();
             }
@@ -2662,9 +2663,16 @@ mod tests {
         app.open_page(pages::Page::Album(key));
         track.album = "First".into();
         track.meta.album_artist = "Someone".into();
-        app.set_tracks(vec![track]);
+        app.set_tracks(vec![track.clone()]);
         let Some(pages::Page::Album(key)) = app.pages.last() else { panic!("the album page closed") };
         assert_eq!(app.catalog.album(key).map(|a| a.key.name.as_str()), Some("First"));
+        // another album takes the name the open one had
+        let mut other = track.clone();
+        other.path = "/music/a/two.mp3".into();
+        track.album = "Renamed".into();
+        app.set_tracks(vec![track, other]);
+        let Some(pages::Page::Album(key)) = app.pages.last() else { panic!("the album page closed") };
+        assert_eq!(app.catalog.album(key).map(|a| a.key.name.as_str()), Some("Renamed"));
     }
 
     #[test]
