@@ -35,6 +35,10 @@ pub struct Settings {
     pub show_covers: bool,
     /// Decode video on the graphics card (software decoding when off).
     pub gpu_video: bool,
+    /// Draw video on the graphics card and, in full screen, hand each picture
+    /// straight to the screen without copying it. Experimental, needs
+    /// `gpu_video`.
+    pub direct_video: bool,
     /// Smooth out interlaced video.
     pub deinterlace: bool,
     /// How video is resized: a name from `video::SCALINGS`.
@@ -88,6 +92,7 @@ impl Default for Settings {
             use_tags: true,
             show_covers: true,
             gpu_video: true,
+            direct_video: false,
             deinterlace: false,
             scaling: "Automatic".to_string(),
             resume: true,
@@ -263,7 +268,7 @@ mod tests {
     fn defaults_scan_and_read_tags() {
         let s = Settings::default();
         assert!(s.use_tags && s.show_covers && s.gpu_video && s.folders.is_empty());
-        assert!(!s.deinterlace);
+        assert!(!s.deinterlace && !s.direct_video);
         assert_eq!(s.scaling, "Automatic");
         assert!(s.resume && s.sub_system_font && s.sub_autoload && !s.normalise);
         assert_eq!(s.speed(), 1.0);

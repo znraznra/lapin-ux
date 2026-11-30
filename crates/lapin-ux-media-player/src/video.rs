@@ -1,33 +1,50 @@
-//! Video inside the player window (#222): libmpv, hardware decoding, software drawing.
+//! Video inside the player window (#222): libmpv with hardware decoding.
 //!
-//! iced draws with wgpu and cannot share an OpenGL context with libmpv, so mpv
-//! decodes (on the graphics card when that is on) and its software render API
-//! hands every frame back as plain pixels, which the window shows with an image
-//! widget. Music and radio never come here; they stay on the mpv process in
-//! `engine.rs`.
+//! iced draws with wgpu and cannot share an OpenGL context with libmpv, so there
+//! are two ways to the screen. In the usual one mpv decodes (on the graphics card
+//! when that is on) and its software render API hands every frame back as plain
+//! pixels, which the window shows with an image widget. In the experimental one
+//! (`direct.rs`, off unless asked for) mpv draws on the graphics card: in full
+//! screen the picture goes to the screen as a buffer on a surface of its own, and
+//! in a window it is read back for the same image widget. If that cannot start,
+//! the usual way is used. Music and radio never come here; they stay on the mpv
+//! process in `engine.rs`.
 //!
 //! One thread owns the libmpv handle and the render context. Everything the
 //! window needs to know goes out as the same `engine::Event`s the music engine
 //! sends, so the rest of the app does not care which engine plays.
 
 use std::ffi::{CStr, CString, c_char, c_int, c_void};
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, mpsc as std_mpsc};
 use std::time::Duration;
 
+use cosmic::iced::platform_specific::shell::subsurface_widget::SubsurfaceBuffer;
 use cosmic::iced::{Subscription, stream};
 use libmpv2_sys as ffi;
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
 
+use crate::direct::Direct;
 use crate::engine::{self, Engine, Event};
+
+/// One picture for the window.
+#[derive(Debug, Clone)]
+pub enum Picture {
+    /// Plain pixels, already scaled to the size the window asked for.
+    Image(cosmic::widget::image::Handle),
+    /// A graphics-card buffer, shown on a surface of its own in full screen.
+    Surface(SubsurfaceBuffer),
+}
 
 /// What the video engine sends to the window.
 #[derive(Debug, Clone)]
 pub enum Out {
     Event(Event),
-    /// The newest picture, already scaled to the size the window asked for.
-    Frame(cosmic::widget::image::Handle, Arc<Ticket>),
+    /// The newest picture.
+    Frame(Picture, Arc<Ticket>),
+    /// Sent as an engine starts: true when mpv draws on the graphics card.
+    Direct(bool),
     /// libmpv could not start; the window falls back to mpv's own window.
     Unavailable(String),
 }
@@ -43,8 +60,9 @@ pub fn bar_visible(paused: bool, since_activity: Duration) -> bool {
 }
 
 /// Methods that give mpv a graphics-card surface it can only hand on without
-/// copying. The software render API has no such surface, so these are switched
-/// to their `-copy` form, which decodes on the card and copies the picture back.
+/// copying. The software render API has no such surface, so there these are
+/// switched to their `-copy` form, which decodes on the card and copies the
+/// picture back. Drawing on the card takes the surface as it is.
 const ZERO_COPY_ONLY: &[&str] = &["vaapi", "nvdec", "cuda", "vdpau", "d3d11va", "dxva2", "videotoolbox", "mediacodec"];
 
 /// The `hwdec` value to start with.
@@ -59,13 +77,14 @@ pub fn copy_variant(current: &str) -> Option<String> {
 
 /// What to do after mpv reports the decoder it picked (`hwdec-current`).
 /// `gpu` is the Settings switch; `retried` is true once the generic copy
-/// choice was already tried for this file. Returns the new `hwdec` value.
-pub fn hwdec_next(gpu: bool, current: &str, retried: bool) -> Option<String> {
+/// choice was already tried for this file; `on_card` is true when mpv draws on
+/// the graphics card. Returns the new `hwdec` value.
+pub fn hwdec_next(gpu: bool, current: &str, retried: bool, on_card: bool) -> Option<String> {
     if !gpu {
         return None;
     }
     if let Some(copy) = copy_variant(current) {
-        return Some(copy);
+        return (!on_card).then_some(copy);
     }
     // Nothing on the card could be used directly: try the copy methods once.
     // An empty value only means libmpv has not decided yet.
@@ -245,6 +264,17 @@ impl Colour {
             Colour::Saturation => "Saturation",
             Colour::Gamma => "Gamma",
             Colour::Hue => "Hue",
+        }
+    }
+
+    /// mpv's own setting for this control, used when it draws on the graphics card.
+    pub fn property(self) -> &'static str {
+        match self {
+            Colour::Brightness => "brightness",
+            Colour::Contrast => "contrast",
+            Colour::Saturation => "saturation",
+            Colour::Gamma => "gamma",
+            Colour::Hue => "hue",
         }
     }
 }
@@ -522,6 +552,8 @@ struct Shared {
     out: mpsc::UnboundedSender<Out>,
     pending: Arc<AtomicUsize>,
     size: Arc<AtomicU64>,
+    /// Set by the window while it is in full screen.
+    full: Arc<AtomicBool>,
 }
 
 unsafe extern "C" fn wake_cb(d: *mut c_void) {
@@ -550,10 +582,15 @@ struct Player {
     /// boundary the `rgb0` format needs.
     buf: Vec<u32>,
     last: (u32, u32),
+    /// The renderer on the graphics card, when pictures are drawn there. It
+    /// outlives `rc`, which `drop` frees first.
+    card: Option<Direct>,
+    /// The last turn sent pictures to the screen as they are.
+    on_screen: bool,
 }
 
 impl Player {
-    fn start(gpu: bool, wake: *mut c_void) -> Result<Player, String> {
+    fn start(gpu: bool, wake: *mut c_void, mut card: Option<Direct>) -> Result<Player, String> {
         // SAFETY: plain libmpv calls on a handle we own; every failure path frees it.
         unsafe {
             let h = ffi::mpv_create();
@@ -562,14 +599,11 @@ impl Player {
             }
             let conf = engine::config_dir().join("mpv");
             let _ = std::fs::create_dir_all(&conf);
-            let opts: [(&str, String); 16] = [
+            let opts: [(&str, String); 15] = [
                 // Our own folder: the user's ~/.config/mpv is neither read nor changed.
                 ("config", "no".into()),
                 ("config-dir", conf.display().to_string()),
                 ("vo", "libmpv".into()),
-                // The software renderer cannot turn a picture, so mpv is told to leave
-                // the turn alone and the app's own picture filter does it.
-                ("video-rotate", "no".into()),
                 ("hwdec", hwdec_start(gpu).into()),
                 // A fallback picked for one file is undone before the next one loads.
                 ("reset-on-next-file", "hwdec,speed,ab-loop-a,ab-loop-b".into()),
@@ -584,7 +618,11 @@ impl Player {
                 ("audio-client-name", "Lapin Media Player".into()),
                 ("sub-auto", "fuzzy".into()),
             ];
-            for (k, v) in &opts {
+            // The software renderer cannot turn a picture, so mpv is told to leave
+            // the turn alone and the app's own picture filter does it. The card
+            // renderer turns pictures itself.
+            let turn = card.is_none().then(|| ("video-rotate", "no".to_string()));
+            for (k, v) in opts.iter().chain(turn.as_ref()) {
                 let (k, v) = (CString::new(*k).unwrap(), CString::new(v.as_str()).unwrap_or_default());
                 // An option an older libmpv does not know is not a reason to give up.
                 ffi::mpv_set_option_string(h, k.as_ptr(), v.as_ptr());
@@ -594,16 +632,18 @@ impl Player {
                 ffi::mpv_terminate_destroy(h);
                 return Err(format!("The video engine (libmpv) could not start ({}).", error_text(rc)));
             }
-            let mut ctx: *mut ffi::mpv_render_context = std::ptr::null_mut();
-            let mut params = [
-                ffi::mpv_render_param { type_: ffi::mpv_render_param_type_MPV_RENDER_PARAM_API_TYPE, data: ffi::MPV_RENDER_API_TYPE_SW.as_ptr() as *mut c_void },
-                ffi::mpv_render_param { type_: ffi::mpv_render_param_type_MPV_RENDER_PARAM_INVALID, data: std::ptr::null_mut() },
-            ];
-            let rc = ffi::mpv_render_context_create(&mut ctx, h, params.as_mut_ptr());
-            if rc < 0 || ctx.is_null() {
-                ffi::mpv_terminate_destroy(h);
-                return Err(format!("The video engine could not draw pictures ({}).", error_text(rc)));
-            }
+            let created = match &mut card {
+                Some(card) => card.render_context(h),
+                None => software_context(h),
+            };
+            let ctx = match created {
+                Ok(ctx) if !ctx.is_null() => ctx,
+                failed => {
+                    ffi::mpv_terminate_destroy(h);
+                    let code = failed.err().unwrap_or_default();
+                    return Err(format!("The video engine could not draw pictures ({}).", error_text(code)));
+                }
+            };
             ffi::mpv_set_wakeup_callback(h, Some(wake_cb), wake);
             ffi::mpv_render_context_set_update_callback(ctx, Some(wake_cb), wake);
             for (i, (name, kind)) in OBSERVED.iter().enumerate() {
@@ -615,7 +655,7 @@ impl Player {
                 };
                 ffi::mpv_observe_property(h, i as u64 + 1, n.as_ptr(), f);
             }
-            Ok(Player { h, rc: ctx, gpu, retried: false, file_open: false, owed: false, failed_draws: 0, buf: Vec::new(), last: (0, 0) })
+            Ok(Player { h, rc: ctx, gpu, retried: false, file_open: false, owed: false, failed_draws: 0, buf: Vec::new(), last: (0, 0), card, on_screen: false })
         }
     }
 
@@ -683,7 +723,7 @@ impl Player {
                     if name == "hwdec-current" {
                         let now = value.as_str().unwrap_or("");
                         // Only while a file is open does "no" mean the card was refused.
-                        if let Some(next) = hwdec_next(self.gpu && self.file_open, now, self.retried) {
+                        if let Some(next) = hwdec_next(self.gpu && self.file_open, now, self.retried, self.card.is_some()) {
                             if next == "auto-copy-safe" {
                                 self.retried = true;
                             }
@@ -706,7 +746,20 @@ impl Player {
         let (bw, bh) = unpack_size(out.size.load(Ordering::Relaxed));
         let hidden = bw == 0 || bh == 0;
         let size = if hidden { self.last } else { render_size(bw, bh) };
-        let full = out.pending.load(Ordering::Relaxed) >= MAX_PENDING_FRAMES;
+        let on_screen = out.full.load(Ordering::Relaxed) && self.card.as_ref().is_some_and(Direct::surfaces);
+        if on_screen != self.on_screen {
+            // The other kind of picture is wanted, even of a paused video.
+            self.on_screen = on_screen;
+            self.owed = true;
+            if let Some(card) = self.card.as_mut().filter(|_| !on_screen) {
+                card.rest();
+            }
+        }
+        let mut full = out.pending.load(Ordering::Relaxed) >= MAX_PENDING_FRAMES;
+        if on_screen && !hidden && !full {
+            // Every buffer may still be on its way to the screen.
+            full = self.card.as_mut().is_some_and(|card| !card.ready(size));
+        }
         match draw_plan(fresh, self.owed, size != self.last, hidden, full) {
             Draw::Nothing => {}
             Draw::Skip => self.skip(),
@@ -727,38 +780,25 @@ impl Player {
     }
 
     fn picture(&mut self, size: (u32, u32), out: &Shared) {
-        let (w, h) = size;
         // Nothing has been shown yet, so there is no size to draw an owed picture at.
-        if w == 0 || h == 0 {
+        if size.0 == 0 || size.1 == 0 {
             return;
         }
-        self.buf.resize(w as usize * h as usize, 0);
-        let mut dims = [w as c_int, h as c_int];
-        let mut stride: usize = w as usize * 4;
-        let format = b"rgb0\0";
-        let mut params = [
-            ffi::mpv_render_param { type_: ffi::mpv_render_param_type_MPV_RENDER_PARAM_SW_SIZE, data: dims.as_mut_ptr() as *mut c_void },
-            ffi::mpv_render_param { type_: ffi::mpv_render_param_type_MPV_RENDER_PARAM_SW_FORMAT, data: format.as_ptr() as *mut c_void },
-            ffi::mpv_render_param { type_: ffi::mpv_render_param_type_MPV_RENDER_PARAM_SW_STRIDE, data: &mut stride as *mut usize as *mut c_void },
-            ffi::mpv_render_param { type_: ffi::mpv_render_param_type_MPV_RENDER_PARAM_SW_POINTER, data: self.buf.as_mut_ptr() as *mut c_void },
-            ffi::mpv_render_param { type_: ffi::mpv_render_param_type_MPV_RENDER_PARAM_INVALID, data: std::ptr::null_mut() },
-        ];
-        // SAFETY: the buffer holds w*h*4 aligned bytes and stays put for the call.
-        let rc = unsafe { ffi::mpv_render_context_render(self.rc, params.as_mut_ptr()) };
-        if rc < 0 {
+        let picture = match &mut self.card {
+            Some(card) if self.on_screen => card.screen(self.rc, size).map(Picture::Surface),
+            Some(card) => card.copy(self.rc, size, &mut self.buf).then(|| image(size, &mut self.buf)),
+            None => software_picture(self.rc, size, &mut self.buf).then(|| image(size, &mut self.buf)),
+        };
+        let Some(picture) = picture else {
             // still due, so the next message or timeout tries again, paused or not
             self.owed = true;
             self.failed_draws += 1;
             return;
-        }
+        };
         self.failed_draws = 0;
-        // SAFETY: the same memory as bytes, four to each element, all initialised.
-        let bytes = unsafe { std::slice::from_raw_parts_mut(self.buf.as_mut_ptr().cast::<u8>(), self.buf.len() * 4) };
-        make_opaque(bytes);
         self.last = size;
         self.owed = false;
-        let handle = cosmic::widget::image::Handle::from_rgba(w, h, bytes.to_vec());
-        let _ = out.out.send(Out::Frame(handle, Ticket::take(&out.pending)));
+        let _ = out.out.send(Out::Frame(picture, Ticket::take(&out.pending)));
     }
 }
 
@@ -770,6 +810,49 @@ impl Drop for Player {
             ffi::mpv_terminate_destroy(self.h);
         }
     }
+}
+
+/// libmpv's renderer that hands pictures back as plain pixels.
+///
+/// # Safety
+/// `h` must be a live, initialised libmpv handle. The context must be freed
+/// before the handle is destroyed.
+unsafe fn software_context(h: *mut ffi::mpv_handle) -> Result<*mut ffi::mpv_render_context, c_int> {
+    let mut ctx: *mut ffi::mpv_render_context = std::ptr::null_mut();
+    let mut params = [
+        ffi::mpv_render_param { type_: ffi::mpv_render_param_type_MPV_RENDER_PARAM_API_TYPE, data: ffi::MPV_RENDER_API_TYPE_SW.as_ptr() as *mut c_void },
+        ffi::mpv_render_param { type_: ffi::mpv_render_param_type_MPV_RENDER_PARAM_INVALID, data: std::ptr::null_mut() },
+    ];
+    // SAFETY: the parameters outlive the call.
+    let rc = unsafe { ffi::mpv_render_context_create(&mut ctx, h, params.as_mut_ptr()) };
+    if rc < 0 { Err(rc) } else { Ok(ctx) }
+}
+
+/// Draws the current picture as plain pixels into `pixels`; false on failure.
+fn software_picture(rc: *mut ffi::mpv_render_context, size: (u32, u32), pixels: &mut Vec<u32>) -> bool {
+    let (w, h) = size;
+    pixels.resize(w as usize * h as usize, 0);
+    let mut dims = [w as c_int, h as c_int];
+    let mut stride: usize = w as usize * 4;
+    let format = b"rgb0\0";
+    let mut params = [
+        ffi::mpv_render_param { type_: ffi::mpv_render_param_type_MPV_RENDER_PARAM_SW_SIZE, data: dims.as_mut_ptr() as *mut c_void },
+        ffi::mpv_render_param { type_: ffi::mpv_render_param_type_MPV_RENDER_PARAM_SW_FORMAT, data: format.as_ptr() as *mut c_void },
+        ffi::mpv_render_param { type_: ffi::mpv_render_param_type_MPV_RENDER_PARAM_SW_STRIDE, data: &mut stride as *mut usize as *mut c_void },
+        ffi::mpv_render_param { type_: ffi::mpv_render_param_type_MPV_RENDER_PARAM_SW_POINTER, data: pixels.as_mut_ptr() as *mut c_void },
+        ffi::mpv_render_param { type_: ffi::mpv_render_param_type_MPV_RENDER_PARAM_INVALID, data: std::ptr::null_mut() },
+    ];
+    // SAFETY: the render context is alive, and the buffer holds w*h*4 aligned
+    // bytes and stays put for the call.
+    unsafe { ffi::mpv_render_context_render(rc, params.as_mut_ptr()) >= 0 }
+}
+
+/// The pixels in `pixels` (RGBA bytes, `size` of them) as a picture for the window.
+fn image(size: (u32, u32), pixels: &mut [u32]) -> Picture {
+    // SAFETY: the same memory as bytes, four to each element, all initialised.
+    let bytes = unsafe { std::slice::from_raw_parts_mut(pixels.as_mut_ptr().cast::<u8>(), pixels.len() * 4) };
+    make_opaque(bytes);
+    Picture::Image(cosmic::widget::image::Handle::from_rgba(size.0, size.1, bytes.to_vec()))
 }
 
 /// Value of an observed property as JSON.
@@ -791,16 +874,34 @@ unsafe fn read_value(p: &ffi::mpv_event_property) -> Value {
     }
 }
 
+/// libmpv drawing on the graphics card when `nudge` asks for that and it can
+/// start, drawing plain pixels otherwise. `nudge` is how the card says a buffer
+/// came free.
+fn start_player(gpu: bool, wake: *mut c_void, nudge: Option<std_mpsc::Sender<Msg>>) -> Result<Player, String> {
+    if let Some(nudge) = nudge {
+        let started = Direct::open(move || {
+            let _ = nudge.send(Msg::Wake);
+        })
+        .and_then(|card| Player::start(gpu, wake, Some(card)));
+        match started {
+            Ok(player) => return Ok(player),
+            Err(why) => tracing::warn!("video cannot be sent straight to the screen: {why}"),
+        }
+    }
+    Player::start(gpu, wake, None)
+}
+
 /// The engine thread: starts libmpv, says it is ready, then serves it until
 /// told to quit or libmpv shuts down by itself.
-fn run(rx: std_mpsc::Receiver<Msg>, wake: *mut c_void, gpu: bool, engine: Engine, out: Shared) {
-    let mut player = match Player::start(gpu, wake) {
+fn run(rx: std_mpsc::Receiver<Msg>, wake: *mut c_void, gpu: bool, nudge: Option<std_mpsc::Sender<Msg>>, engine: Engine, out: Shared) {
+    let mut player = match start_player(gpu, wake, nudge) {
         Ok(p) => p,
         Err(why) => {
             let _ = out.out.send(Out::Unavailable(why));
             return;
         }
     };
+    let _ = out.out.send(Out::Direct(player.card.is_some()));
     let _ = out.out.send(Out::Event(Event::Ready(engine)));
     loop {
         match rx.recv_timeout(Duration::from_millis(100)) {
@@ -839,32 +940,42 @@ impl Drop for QuitOnDrop {
     }
 }
 
-/// The video engine as an iced subscription. `gpu` is the Settings switch and
-/// `size` the box the picture is drawn for (see `pack_size`), written by the view.
-pub fn subscription(gpu: bool, size: Arc<AtomicU64>) -> Subscription<Out> {
+/// The video engine as an iced subscription. `gpu` is the Settings switch for
+/// hardware decoding and `card` the one for sending pictures straight to the
+/// screen. `size` is the box the picture is drawn for (see `pack_size`), written
+/// by the view, and `full` is set while the window is in full screen.
+pub fn subscription(gpu: bool, card: bool, size: Arc<AtomicU64>, full: Arc<AtomicBool>) -> Subscription<Out> {
     struct Key {
         gpu: bool,
+        card: bool,
         size: Arc<AtomicU64>,
+        full: Arc<AtomicBool>,
     }
     impl std::hash::Hash for Key {
         fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
-            self.gpu.hash(state); // a changed switch restarts the engine
+            // a changed switch restarts the engine
+            self.gpu.hash(state);
+            self.card.hash(state);
         }
     }
-    Subscription::run_with(Key { gpu, size }, |key| {
+    Subscription::run_with(Key { gpu, card, size, full }, |key| {
         let size = key.size.clone();
+        let full = key.full.clone();
         let gpu = key.gpu;
+        // drawing on the card is only for video the card also decodes
+        let card = gpu && key.card;
         stream::channel(16, move |mut sink: futures::channel::mpsc::Sender<Out>| async move {
             use futures::SinkExt;
             let (out_tx, mut out_rx) = mpsc::unbounded_channel::<Out>();
             let (tx, rx) = std_mpsc::channel::<Msg>();
             let (engine, mut cmds) = Engine::channel();
-            let shared = Shared { out: out_tx, pending: Arc::new(AtomicUsize::new(0)), size };
+            let shared = Shared { out: out_tx, pending: Arc::new(AtomicUsize::new(0)), size, full };
+            let nudge = card.then(|| tx.clone());
             let wake = Box::new(tx.clone());
             let thread = std::thread::Builder::new().name("lapin-video".into()).spawn(move || {
                 // libmpv's callbacks point into `wake`; `run` destroys libmpv before returning.
                 let pointer = &*wake as *const std_mpsc::Sender<Msg> as *mut c_void;
-                run(rx, pointer, gpu, engine, shared);
+                run(rx, pointer, gpu, nudge, engine, shared);
                 drop(wake);
             });
             if let Err(e) = thread {
@@ -927,13 +1038,16 @@ mod tests {
 
     #[test]
     fn hwdec_next_changes_only_when_needed() {
-        assert_eq!(hwdec_next(false, "vaapi", false), None);
-        assert_eq!(hwdec_next(true, "vaapi", false).as_deref(), Some("vaapi-copy"));
-        assert_eq!(hwdec_next(true, "vaapi-copy", false), None);
-        assert_eq!(hwdec_next(true, "no", false).as_deref(), Some("auto-copy-safe"));
-        assert_eq!(hwdec_next(true, "no", true), None);
+        assert_eq!(hwdec_next(false, "vaapi", false, false), None);
+        assert_eq!(hwdec_next(true, "vaapi", false, false).as_deref(), Some("vaapi-copy"));
+        assert_eq!(hwdec_next(true, "vaapi-copy", false, false), None);
+        assert_eq!(hwdec_next(true, "no", false, false).as_deref(), Some("auto-copy-safe"));
+        assert_eq!(hwdec_next(true, "no", true, false), None);
         // Empty means nothing is decided yet, so it is not a refusal.
-        assert_eq!(hwdec_next(true, "", false), None);
+        assert_eq!(hwdec_next(true, "", false, false), None);
+        // Drawing on the card takes the card's own surface, and still retries.
+        assert_eq!(hwdec_next(true, "vaapi", false, true), None);
+        assert_eq!(hwdec_next(true, "no", false, true).as_deref(), Some("auto-copy-safe"));
     }
 
     #[test]
@@ -949,7 +1063,7 @@ mod tests {
     #[test]
     fn a_batch_keeps_the_newest_picture_before_what_followed_it() {
         let pending = Arc::new(AtomicUsize::new(0));
-        let frame = |n: u32| Out::Frame(cosmic::widget::image::Handle::from_rgba(n, 1, vec![0; n as usize * 4]), Ticket::take(&pending));
+        let frame = |n: u32| Out::Frame(Picture::Image(cosmic::widget::image::Handle::from_rgba(n, 1, vec![0; n as usize * 4])), Ticket::take(&pending));
         let batch = vec![frame(1), frame(2), Out::Event(Event::Loaded), frame(3)];
         assert_eq!(pending.load(Ordering::Relaxed), 3);
         let kept = coalesce(batch);
