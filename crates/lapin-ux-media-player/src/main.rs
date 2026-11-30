@@ -4,15 +4,19 @@
 //! window. Nothing is fetched from the network until the user plays an
 //! address or a station they added themselves.
 
+mod advanced;
 mod catalog;
 mod engine;
 mod info;
+mod keys;
 mod library;
 mod menus;
 mod mpris;
 mod pages;
 mod pick;
 mod playlists;
+mod positions;
+mod prefs;
 mod settings;
 mod tags;
 mod video;
@@ -180,6 +184,8 @@ enum Action {
     ShowInFolder,
     Minimise,
     Maximise,
+    Screenshot,
+    NextSubtitles,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -387,6 +393,7 @@ enum Message {
     ClearSelection,
     PlayNext,
     PlayLater,
+    Pref(prefs::Msg),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -489,6 +496,7 @@ struct App {
     /// stations.json exists but could not be read, so it is never overwritten.
     stations_error: bool,
     settings: settings::Settings,
+    prefs: prefs::State,
     /// Album pictures, by the folder they belong to.
     covers: std::collections::HashMap<PathBuf, widget::image::Handle>,
     /// Which scan the answers belong to, so a slow older scan cannot replace a newer one.
@@ -631,6 +639,7 @@ impl App {
 
     /// As `dispatch`, for an item that may have left the queue (`at` is then `None`).
     fn start_item(&mut self, at: Option<usize>, item: Item, count: bool) {
+        self.note_position();
         // a newer choice replaces a held one
         if self.waiting.is_some() {
             self.finish_playback();
@@ -747,6 +756,7 @@ impl App {
 
     /// Nothing is playing any more: the picture goes and Videos shows the library again.
     fn finish_playback(&mut self) {
+        self.note_position();
         self.playback += 1;
         self.index = None;
         self.playing = None;
@@ -821,6 +831,7 @@ impl App {
                 // The saved output is applied only once mpv lists it (E::Devices);
                 // if it is gone, mpv keeps its automatic choice.
                 self.pending_device = std::fs::read_to_string(device_path()).ok().map(|d| d.trim().to_string()).filter(|d| !d.is_empty() && d != "auto");
+                self.prepare_engine(&eng);
                 self.engine = Some(eng);
                 self.problem = None;
                 self.resume();
@@ -830,11 +841,13 @@ impl App {
             E::Time(t) => {
                 self.now.pos = t;
                 self.confirmed_pos = t;
+                self.note_progress();
             }
             E::Started => {
                 self.awaiting_start = false;
                 self.reset_tune();
                 self.clear_media();
+                self.start_speed();
             }
             E::Tracks(t) => self.media_tracks = t,
             E::Chapters(c) => self.chapters = c,
@@ -847,7 +860,9 @@ impl App {
                 }
             }
             E::Rejected { id, why } => {
-                if id == engine::SEEK_ID {
+                if (engine::OPTION_ID..=engine::SHOT_ID).contains(&id) {
+                    self.engine_refused(id, &why);
+                } else if id == engine::SEEK_ID {
                     self.now.pos = self.confirmed_pos;
                     self.notice = Some(format!("The player did not accept that jump ({why})."));
                 } else if id == engine::SUB_ID {
@@ -908,7 +923,9 @@ impl App {
                 self.awaiting_start = false;
                 self.notice = None;
                 self.fail_streak = 0;
+                self.continue_where_left();
             }
+            E::ShotSaved => self.shot_saved(),
             // The end of the file that was just replaced, not of the new one.
             E::Ended { .. } if self.awaiting_start => {}
             E::Ended { error: Some(why) } => {
@@ -977,6 +994,9 @@ impl App {
                 self.track_rotation = 0;
                 self.sent_filter = Some(String::new());
                 self.apply_picture_settings();
+                if let Some(e) = self.video.clone() {
+                    self.prepare_engine(&e);
+                }
                 self.resume();
                 self.start_queue();
             }
@@ -985,7 +1005,7 @@ impl App {
             video::Out::Event(e) => {
                 // the turn is followed even when nothing plays, so the next file cannot inherit a stale one,
                 // and a refused filter is reported even when it was sent between files
-                if self.video_on || matches!(e, E::FrameRotation(_) | E::TrackRotation(_)) || matches!(e, E::Rejected { id, .. } if id >= engine::FILTER_ID) {
+                if self.video_on || matches!(e, E::FrameRotation(_) | E::TrackRotation(_)) || matches!(e, E::ShotSaved | E::Rejected { id: engine::OPTION_ID..=engine::SHOT_ID, .. }) || matches!(e, E::Rejected { id, .. } if id >= engine::FILTER_ID) {
                     self.engine_event(e);
                 }
             }
@@ -1003,6 +1023,7 @@ impl App {
         self.video = None;
         self.stats_video.clear();
         self.video_failed = true;
+        self.note_position();
         let interrupted = if self.video_on { self.playing.take() } else { None };
         let at = self.index;
         if self.video_on {
@@ -1137,6 +1158,8 @@ impl App {
                 }
             }
             Action::ToggleSidebar => self.hide_sidebar = !self.hide_sidebar,
+            Action::Screenshot => self.take_screenshot(),
+            Action::NextSubtitles => send(&|e| e.command(vec![json!("cycle"), json!("sub")])),
             Action::ShowInFolder => {
                 if let Some(path) = self.local_file() {
                     return cosmic::iced::Task::future(menus::show_in_folder(path)).discard();
@@ -1258,6 +1281,17 @@ impl App {
                 }
                 return;
             }
+            Job::ShotFolder => {
+                match r {
+                    Ok(Some(dir)) => self.picked_shot_folder(dir),
+                    Ok(None) => {}
+                    Err(why) => {
+                        tracing::warn!("file dialog unavailable: {why}");
+                        self.notice = Some("The file dialog could not open, so the screenshot folder is unchanged.".into());
+                    }
+                }
+                return;
+            }
             Job::File | Job::Folder => Ask::Open,
             Job::Playlist => Ask::ImportPlaylist,
             Job::Stations => Ask::ImportStations,
@@ -1310,18 +1344,20 @@ impl App {
 
     /// mpv keeps delays, subtitle size and filters from one file to the next; each new file starts from the defaults.
     fn reset_tune(&mut self) {
-        if let Some(e) = self.video.clone() {
-            if self.aspect != 0 {
-                e.set("video-aspect-override", json!(video::ASPECTS[0].1));
+        let aspect = settings::index_of(&video::ASPECTS, &self.settings.aspect);
+        let encoding = settings::index_of(&video::ENCODINGS, &self.settings.encoding);
+        if let Some(e) = &self.video {
+            if self.aspect != aspect {
+                e.set("video-aspect-override", json!(video::ASPECTS[aspect].1));
             }
-            if self.encoding != 0 {
-                e.set("sub-codepage", json!(video::ENCODINGS[0].1));
+            if self.encoding != encoding {
+                e.set("sub-codepage", json!(video::ENCODINGS[encoding].1));
             }
         }
-        self.aspect = 0;
-        self.encoding = 0;
+        self.aspect = aspect;
+        self.encoding = encoding;
         self.rotation = 0;
-        self.colours = [0; 5];
+        self.colours = self.settings.picture_colours();
         self.apply_filter();
         if self.sub_color != 0 {
             self.sub_color = 0;
@@ -1330,10 +1366,11 @@ impl App {
             }
         }
         for (i, t) in TUNES.iter().enumerate() {
-            if self.tune[i] != t.default_value() {
-                self.tune[i] = t.default_value();
+            let value = self.tune_default(*t);
+            if self.tune[i] != value {
+                self.tune[i] = value;
                 if let Some(e) = &self.video {
-                    e.set(t.property(), json!(t.default_value()));
+                    e.set(t.property(), json!(value));
                 }
             }
         }
@@ -1642,46 +1679,6 @@ impl App {
         scrollable(col).height(Length::Fill).into()
     }
 
-    fn settings_page(&self) -> Element<'_, Message> {
-        let mut col = column::with_capacity(16).spacing(10).padding(16).push(text::title3("Settings"));
-        col = col.push(text::heading("Where your music and videos are"));
-        let roots: Vec<String> = if self.settings.folders.is_empty() {
-            self.settings.roots().iter().map(|p| p.to_string_lossy().into_owned()).collect()
-        } else {
-            self.settings.folders.clone()
-        };
-        for (i, f) in roots.into_iter().enumerate() {
-            let mut line = row::with_capacity(2).spacing(8).align_y(Alignment::Center).push(text::body(f).width(Length::Fill));
-            if !self.settings.folders.is_empty() {
-                line = line.push(button::standard("Remove").name(format!("Remove folder {}", i + 1)).on_press(Message::RemoveFolder(i)));
-            }
-            col = col.push(line);
-        }
-        col = col.push(
-            row::with_capacity(2)
-                .spacing(8)
-                .push(button::standard("Add a folder").on_press(Message::Do(Action::Pick(pick::Job::LibraryFolder))))
-                .push(button::standard("Look again").on_press(Message::Rescan)),
-        );
-        col = col.push(text::heading("Titles and pictures"));
-        col = col.push(widget::toggler(self.settings.use_tags).label("Read titles, artists and albums from the files".to_string()).on_toggle(|_| Message::Toggle(Switch::UseTags)));
-        col = col.push(widget::toggler(self.settings.show_covers).label("Show album pictures".to_string()).on_toggle(|_| Message::Toggle(Switch::ShowCovers)));
-        col = col.push(widget::toggler(self.settings.gpu_video).label("Use the graphics card to play video".to_string()).on_toggle(|_| Message::Toggle(Switch::GpuVideo)));
-        col = col.push(widget::toggler(self.settings.deinterlace).label("Smooth interlaced video".to_string()).on_toggle(|_| Message::Toggle(Switch::Deinterlace)));
-        col = col.push(cycle_row("Video scaling", video::SCALINGS[video::scaling_index(&self.settings.scaling)].0.to_string(), Message::CycleScaling));
-        col = col.push(text::heading("Sound output"));
-        if self.devices.is_empty() {
-            col = col.push(text::caption("No sound outputs found"));
-        }
-        for (name, desc) in &self.devices {
-            let current = *name == self.device;
-            col = col.push(button::custom(text::body(desc.clone())).width(Length::Fill).padding([6, 12]).class(lapin_ux_ui::nav_item(current)).on_press(Message::SetDevice(name.clone())));
-        }
-        col = col.push(text::heading("History"));
-        col = col.push(button::standard("Clear what I have played").on_press(Message::ResetPlays));
-        scrollable(container(lapin_ux_ui::a11y::group("Settings", col)).max_width(640)).height(Length::Fill).into()
-    }
-
     fn device_panel(&self) -> Element<'_, Message> {
         let mut col = column::with_capacity(self.devices.len() + 2).spacing(2).push(text::heading("Output device"));
         if self.devices.is_empty() {
@@ -1717,7 +1714,8 @@ impl App {
         });
         let area = cosmic::widget::mouse_area(picture)
             .on_move(Message::Pointer)
-            .on_double_click(Message::ToggleFullscreen)
+            .on_double_click(Message::Pref(prefs::Msg::DoubleClick))
+            .on_scroll(App::wheel_message)
             .on_right_press(Message::Menu(MenuId::Video));
         // the statistics layer is always there, so the layers above it keep their place
         let stats: Element<'_, Message> = if self.show_stats { self.stats_overlay() } else { column::with_capacity(0).into() };
@@ -1927,17 +1925,18 @@ impl App {
             Message::Engine(e) => {
                 // while a video plays the music engine only reports itself and the outputs
                 use engine::Event as E;
-                if (!self.video_on && self.waiting.is_none()) || matches!(e, E::Ready(_) | E::Failed(_) | E::Devices(_) | E::Device(_)) {
+                if (!self.video_on && self.waiting.is_none()) || matches!(e, E::Ready(_) | E::Failed(_) | E::Devices(_) | E::Device(_) | E::ShotSaved | E::Rejected { id: engine::OPTION_ID..=engine::SHOT_ID, .. }) {
                     self.engine_event(e);
                 }
             }
             Message::Video(out) => self.video_out(out),
             Message::Activity => self.last_activity = std::time::Instant::now(),
+            Message::Pref(msg) => return self.pref(msg),
             Message::Tick => {}
             Message::ToggleFullscreen => return self.set_fullscreen(!self.fullscreen),
             Message::LeaveFullscreen => {
                 // Escape closes an open menu before it leaves full screen
-                if !self.close_menu_step() && self.panel.take().is_none() {
+                if !self.cancel_capture() && !self.close_menu_step() && self.panel.take().is_none() {
                     return self.set_fullscreen(false);
                 }
             }
@@ -1974,8 +1973,9 @@ impl App {
                 self.last_activity = std::time::Instant::now();
             }
             Message::Tune(t, dir) => {
+                let usual = self.tune_default(t);
                 if let (Some(i), Some(e)) = (TUNES.iter().position(|x| *x == t), &self.video) {
-                    self.tune[i] = t.step(self.tune[i], dir);
+                    self.tune[i] = if dir == 0 { usual } else { t.step(self.tune[i], dir) };
                     e.set(t.property(), json!(self.tune[i]));
                 }
                 self.last_activity = std::time::Instant::now();
@@ -2031,8 +2031,9 @@ impl App {
                 self.last_activity = std::time::Instant::now();
             }
             Message::Colour(i, dir) => {
+                let usual = self.settings.picture_colours().get(i).copied().unwrap_or(0);
                 if let Some(value) = self.colours.get_mut(i) {
-                    *value = video::colour_step(*value, dir);
+                    *value = if dir == 0 { usual } else { video::colour_step(*value, dir) };
                 }
                 self.apply_filter();
                 self.last_activity = std::time::Instant::now();
@@ -2203,6 +2204,9 @@ impl App {
                         }
                     }
                 }
+                if !self.forget_positions() {
+                    self.notice = Some("The play history could not be cleared.".into());
+                }
             }
             Message::AskInput(s) => {
                 if let Some((_, v)) = &mut self.ask {
@@ -2280,6 +2284,7 @@ impl App {
                 }
             }
             Message::Shutdown => {
+                self.note_position();
                 let mut any = false;
                 for e in [&self.engine, &self.video].into_iter().flatten() {
                     e.command(vec![json!("quit")]);
@@ -2364,6 +2369,7 @@ impl cosmic::Application for App {
             confirmed_pos: 0.0,
             stations_error: false,
             settings: settings::Settings::load(),
+            prefs: prefs::State::load(),
             covers: std::collections::HashMap::new(),
             scan_id: 0,
             video: None,
@@ -2409,6 +2415,10 @@ impl cosmic::Application for App {
             filter_seq: 0,
             tune: TUNES.map(video::Tune::default_value),
         };
+        app.aspect = settings::index_of(&video::ASPECTS, &app.settings.aspect);
+        app.encoding = settings::index_of(&video::ENCODINGS, &app.settings.encoding);
+        app.colours = app.settings.picture_colours();
+        app.tune = TUNES.map(|t| app.tune_default(t));
         match playlists::Playlists::load(&playlists_path()) {
             Ok(list) => app.playlists = list,
             Err(why) => {
@@ -2442,7 +2452,7 @@ impl cosmic::Application for App {
             video::subscription(self.settings.gpu_video, self.video_size.clone()).map(Message::Video),
         ];
         // Escape also closes menus and panels when no video is shown
-        if (self.menu.is_some() || self.panel.is_some()) && !self.video_on {
+        if (self.menu.is_some() || self.panel.is_some() || self.prefs.capturing.is_some()) && !self.video_on {
             subs.push(cosmic::iced::event::listen_with(key_message));
         }
         if self.video_on {
@@ -2560,10 +2570,12 @@ fn key_message(event: cosmic::iced::Event, status: cosmic::iced::event::Status, 
 
 fn key_to_message(key: &cosmic::iced::keyboard::Key, plain: bool) -> Message {
     use cosmic::iced::keyboard::{Key, key::Named};
-    match key {
-        Key::Named(Named::Escape) => Message::LeaveFullscreen,
-        Key::Character(c) if plain && c.eq_ignore_ascii_case("f") => Message::ToggleFullscreen,
-        _ => Message::Activity,
+    if matches!(key, Key::Named(Named::Escape)) {
+        return Message::LeaveFullscreen;
+    }
+    match keys::name(key).filter(|_| plain) {
+        Some(name) => Message::Pref(prefs::Msg::Key(name)),
+        None => Message::Activity,
     }
 }
 
@@ -2573,11 +2585,13 @@ mod key_tests {
     use cosmic::iced::keyboard::{Key, key::Named};
 
     #[test]
-    fn keys_map_to_fullscreen_and_activity() {
+    fn plain_keys_are_passed_on_by_name() {
+        let named = |key: Key, name: &str| matches!(key_to_message(&key, true), Message::Pref(prefs::Msg::Key(n)) if n == name);
         assert!(matches!(key_to_message(&Key::Named(Named::Escape), true), Message::LeaveFullscreen));
-        assert!(matches!(key_to_message(&Key::Character("F".into()), true), Message::ToggleFullscreen));
+        assert!(named(Key::Character("F".into()), "f"));
+        assert!(named(Key::Named(Named::Enter), "Enter"));
         assert!(matches!(key_to_message(&Key::Character("f".into()), false), Message::Activity));
-        assert!(matches!(key_to_message(&Key::Named(Named::Enter), true), Message::Activity));
+        assert!(matches!(key_to_message(&Key::Named(Named::Shift), true), Message::Activity));
     }
 }
 

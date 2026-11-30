@@ -9,7 +9,7 @@ The player runs `mpv` as its own process and drives it over mpv's JSON IPC socke
 - For this engine mpv stays a separate program that is not linked into the player. It needs no fork patches (`git diff packaging/` shows no change to any `*.patch`). The video engine is different: the player links libmpv for it.
 - A codec crash ends mpv, not the window. The player shows that playback stopped.
 - Music and radio use this process only. Video is the one exception, see "Video in the window" below.
-- mpv runs with `--config-dir=~/.config/dev.lapinux.MediaPlayer/mpv`, so `~/.config/mpv` and stock mpv are never read or changed.
+- mpv runs with `--config-dir=~/.config/dev.lapinux.MediaPlayer/mpv`, so stock mpv is never changed. `~/.config/mpv/mpv.conf` is read only when you press "Copy my mpv settings" (see Settings).
 
 When libmpv cannot start, video falls back to this process and opens in mpv's own window (`--wayland-app-id=dev.lapinux.MediaPlayer.Video`), with a notice.
 
@@ -88,24 +88,37 @@ The package ships `/usr/share/applications/lapinux-mimeapps.list`, the desktop-s
 
 The player writes only its own `dev.lapinux.MediaPlayer` folder, so nothing is added to `items()` in `tools/lapin-ux-uninstall`. It replaces no COSMIC package, so nothing goes in `LAPIN_PKGS` or `STOCK`. Uninstalling never deletes the library data folder.
 
-## Dialogs, tags, covers and Settings
+## Dialogs, tags and covers
 
 - Open, Open folder, playlists and station import or export use the system file dialogs through the portal (`pick.rs`).
 - Titles, artists, albums and the other tags above are read from the files with `ffprobe` (time-limited, four at a time) and cached in `tags.json` by path, size and modified time. Album pictures come from `cover`, `folder` or `front` images in the album folder, or from a picture inside the file via `ffmpeg`, scaled to 256 px and cached in `covers/`. A scan that was replaced by a newer one is ignored.
-- Settings (`settings.json`, the last item in the sidebar): library folders, reading tags, showing album pictures, sound output, clearing the play history, and for video the graphics card switch, "Smooth interlaced video" and "Video scaling". Nothing here is shared with another app.
+
+## Settings
+
+Settings is the last item in the sidebar, and Edit > Preferences opens it too. It has a row of pages. Everything is kept in `settings.json` in the player's own folder, and nothing is shared with another app. Changes reach both engines while they run, unless noted.
+
+- **Playback.** "Continue long videos and recordings where you stopped" covers files on this computer of ten minutes or more, never web addresses or stations. Stopping in the first 30 s changes nothing, stopping in the last 30 s forgets the place. The places are kept in `positions.json`. Also the speed new files start at (50% to 200%), volume matching with ReplayGain (off, per song, per album) and "Clear what I have played", which forgets the places too.
+- **Audio.** Sound output, speakers (Automatic, Stereo, Mono, 5.1, 7.1) and "Make quiet and loud parts more even" (the `dynaudnorm` filter).
+- **Video.** The graphics card switch, "Smooth interlaced video", scaling, picture shape and the five colour values new files start from, and screenshots: the folder (Pictures/Screenshots unless you choose another) and PNG or JPEG.
+- **Subtitles.** Use the system font, size, height on screen, text encoding, and adding subtitle files found next to a video.
+- **Library.** The folders with your music and videos (add, remove, look again), reading titles from the files and showing album pictures.
+- **Network.** Read-ahead memory (Normal 150 MiB, Large 512 MiB, Small 32 MiB) and the name sent to servers (user agent). A cleared name takes full effect at the next start.
+- **Keyboard and mouse.** What a double click and the mouse wheel on the picture do, and a list of the keys that work while the picture is shown inside the window, each with Change and Reset. A key does one thing, so giving it to one action takes it from another. Escape always leaves full screen.
+- **Advanced.** Extra engine options as `name=value` lines. "Copy my mpv settings" reads the options in your `mpv.conf` up to the first profile and copies those the player accepts. The file is only read. Options the player depends on, or that load other code or write files, are refused. A removed option takes effect at the next start.
+- **Screenshots** are taken from the View menu, the video right-click menu or the screenshot key. The file is named after the title and the time in the video, and an existing file is never replaced.
 
 ## Video in the window
 
 - Video in the window runs through libmpv (`libmpv2-sys`, raw bindings, linked at build time). The queue and MPRIS belong to the app and send their commands to whichever engine is playing. The separate mpv process is the engine for music, radio and the video fallback. The output device choice applies to both engines. `mpv` provides `libmpv.so` on Arch and is needed both to build the package and to run it.
 - A thread named `lapin-video` owns the mpv handle and a software render context. It reports through the same `engine::Event` type, so the rest of the player does not care which engine plays. Frames are drawn into an RGBA buffer at the size of the picture area (at most 1920x1080) and shown as an image. At most two frames wait for the window; a newer frame replaces an older one that was not shown.
-- `config=no` and an own config folder: `~/.config/mpv` is never read or changed. Nothing touches the network until you play a station you added or open a web address.
+- `config=no` and an own config folder: the engine never reads or changes `~/.config/mpv`. Nothing touches the network until you play a station you added or open a web address.
 - **Hardware decoding** is a Settings switch, on by default: "Use the graphics card to play video". On means `hwdec=auto-safe`. Because the software render path cannot take pictures that stay on the card, methods that only work zero-copy (vaapi, nvdec, cuda, drm and similar) are changed to their `-copy` form, and if nothing worked `auto-copy-safe` is tried once. Off means software decoding. Changing the switch restarts the video engine and stops a playing video.
 - **Zero-copy** (a dmabuf imported into a wgpu texture, or a Wayland subsurface under the window) is not done. It needs changes below libcosmic's iced renderer and a per-driver import path, which is not small or safe to add here. The copy back costs some CPU on 4K but 1080p is fine. It stays a later stage.
 - The Video page has the picture, an auto-hiding control bar and the playlist beside it. The bar hides after about 3 s without mouse movement, shows on movement or any key, and never hides while paused. F or a double click enters full screen, Esc leaves it. In full screen the bar leaves out the Queue and Output device buttons. Stopping, or reaching the end of the queue, leaves the Video page and full screen. Icon-only buttons are named and surfaces are grouped for screen readers.
 - **Control bar.** A Chapters button (more than one chapter), a Video tracks button (more than one real video track; cover art is not counted), an Audio tracks button (more than one audio track) and a Subtitles button (any subtitle track), then an A-B loop button, a speed button, Picture and Adjust. Each list opens above the bar with the current choice highlighted; Subtitles also has Off. Tracks are read from libmpv's `track-list` and chosen with `aid`, `sid` and `vid`; chapters come from `chapter-list` and a choice sets `chapter`. Speed offers 0.5x, 0.75x, 1x, 1.25x, 1.5x, 2x and 3x (`speed`). The A-B loop button cycles with mpv's `ab-loop` command: first press sets the start (A), second the end (B) and loops, third clears; its name tells which press is next.
 - **Adjust panel.** Add subtitle file (the system file dialog, or a typed path if the dialog cannot open; sent to mpv as `sub-add` and selected at once), Subtitle delay and Sound delay (`sub-delay`, `audio-delay`, steps of 0.1 s up to 60 s either way), Subtitle size (`sub-scale`, steps of 10%, 30% to 300%), Subtitle position (`sub-pos`, steps of 5, top 0 to bottom 100), Subtitle colour (`sub-color`: white, yellow, green, cyan), Subtitle text encoding (`sub-codepage`: Auto, UTF-8 and common regional encodings; changing it runs `sub-reload` so the subtitle file is read again) and Frame by frame (`frame-step`, `frame-back-step`, which pauses).
 - **Picture panel.** Picture shape (`video-aspect-override`: original, 16:9, 4:3, 21:9, 1:1), Rotate (90 degree turns), Brightness, Contrast, Saturation, Gamma and Hue (steps of 10, -100 to 100), Smooth interlaced video (mpv's `deinterlace`) and Scaling (Automatic, Fast, Smooth, Sharp: `sws-allow-zimg` and `sws-scaler`). The software renderer applies neither mpv's rotation nor its colour equaliser, so both are done with the player's own filter (`vf` set to a `lavfi` graph of `transpose` or `hflip,vflip`, `eq` and `hue`). mpv runs with `video-rotate=no`, and the turn a file asks for (`video-dec-params/rotate`, otherwise the track's `demux-rotation`) is added to the chosen one. If the filter is refused, the player shows a notice and sends it again with the next picture change. With the graphics card switch on, frames are already copied to system memory, so the same filter works.
-- **What is kept.** Speed, loop, track choices, delays, subtitle look, encoding, picture shape, rotation and colours start from the defaults for each new file; pressing a value resets it. Smooth interlaced video and Scaling are saved (`settings.json`) and are also on the Settings page. The cycling buttons show the current choice and move to the next on each press.
+- **What is kept.** Speed, loop, track choices, delays, subtitle look, encoding, picture shape, rotation and colours start from the values chosen in Settings (or the usual ones) for each new file; pressing a value goes back to that. Smooth interlaced video and Scaling are saved (`settings.json`) and are also on the Settings page. The cycling buttons show the current choice and move to the next on each press.
 - Picture settings apply only to video inside the window, not to the fallback window.
 - A video chosen while the engine is still starting waits for it, with a notice, and then plays.
 - If libmpv cannot be initialised or its render context cannot be created, the video engine stops, or the picture keeps failing to draw (30 tries in a row), the player says so and plays video in mpv's own window instead. A video that was playing opens there again from the beginning, and is not counted as another play.
@@ -120,8 +133,11 @@ The filter graphs were checked for syntax with `ffmpeg` only. The rotation direc
 
 Menus and tags, not yet seen on a screen: each menu bar menu opens under its name and its second lists stay inside the window, also in a narrow window. A right click on the picture opens the video menu at the pointer, near each edge too, and Escape closes it. Show in Explorer selects the file. Statistics stays readable over bright and dark video. On a copy of a song, change a tag and the cover, save, and check that the library shows the change and the song still plays.
 
+Settings, not yet seen on a screen: the tab row wraps in a narrow window. Each choice on each page works while something plays and is still set after reopening. A long video continues where it was stopped. Volume matching, speakers and the evening filter can be heard. A screenshot is saved from the menus and the key, for video in the window and in the fallback window, in both formats and in a chosen folder. Subtitle choices change the text. Changed keys, double click and wheel work. An advanced option takes effect, a refused one says why, and copying `mpv.conf` leaves the file unchanged.
+
 ## Not yet
 
 - Zero-copy video (see above).
 - Always on top: no way for an app to ask for it was found, so the View menu doesn't offer it.
 - Audio equaliser: left out for now.
+- Gapless playback: the player loads each song itself, and the engine closes the sound output in between. It needs the queue handed to the engine ahead of time.

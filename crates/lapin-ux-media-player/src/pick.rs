@@ -16,6 +16,7 @@ pub enum Job {
     SaveStations,
     Subtitles,
     Cover,
+    ShotFolder,
 }
 
 /// `Ok(None)` is "cancelled". `Err` means no dialog could be shown (no portal),
@@ -85,6 +86,7 @@ pub async fn pick(job: Job) -> Picked {
         Job::File => done(open::Dialog::new().title("Open music or video").filter(media_filter()).open_file().await, |r| path_of!(r.url())),
         Job::Folder => done(open::Dialog::new().title("Open a folder").open_folder().await, |r| path_of!(r.url())),
         Job::LibraryFolder => done(open::Dialog::new().title("Add a folder to the library").open_folder().await, |r| path_of!(r.url())),
+        Job::ShotFolder => done(open::Dialog::new().title("Choose where screenshots are saved").open_folder().await, |r| path_of!(r.url())),
         Job::Playlist => done(open::Dialog::new().title("Open playlist").filter(playlist_filter()).open_file().await, |r| path_of!(r.url())),
         Job::Stations => done(open::Dialog::new().title("Import stations").filter(stations_filter()).open_file().await, |r| path_of!(r.url())),
         Job::Subtitles => done(open::Dialog::new().title("Add a subtitle file").filter(subtitle_filter()).open_file().await, |r| path_of!(r.url())),
