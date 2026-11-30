@@ -37,7 +37,7 @@ Familiar frame (sidebar, Find a setting in the title bar, Home), cards for every
 - **Control Panel**: category view and Large icons with full-colour icons.
 - **Update**: pacman, Flatpak, fwupd firmware; history; restart prompt; background check.
 - **Get Started**: Wi-Fi, light/dark, optional pointers.
-- **Media Player**: offline music library with album, artist, genre and folder pages and your own playlists, radio stations you add, and video in the window with track, subtitle, speed and picture controls; full menus and a right-click menu on video; file properties, playback statistics, and tag and cover art editing; media keys; the default for music and video in a Lapin session only.
+- **Media Player**: offline music library with album, artist, genre and folder pages and your own playlists, radio stations you add, and video in the window with track, subtitle, speed and picture controls; full menus and a right-click menu on video; file properties, playback statistics, and tag and cover art editing; settings pages for playback, sound, video, subtitles, library, network, keys and mouse, and advanced options; screenshots; long videos continue where you stopped; media keys; the default for music and video in a Lapin session only.
 - Snipping (Super+Shift+S): rectangle, window, full screen (no markup editor yet).
 - Clipboard history and emoji (Super+V, Super+.).
 

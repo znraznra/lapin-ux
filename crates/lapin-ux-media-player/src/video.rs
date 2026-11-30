@@ -634,11 +634,12 @@ impl Player {
                 ffi::mpv_command(self.h, argv.as_mut_ptr())
             }
         };
-        if rc < 0 {
-            if let Some(id) = id {
-                let _ = out.out.send(Out::Event(Event::Rejected { id, why: error_text(rc) }));
-            }
-        }
+        let reply = match id {
+            Some(id) if rc < 0 => Event::Rejected { id, why: error_text(rc) },
+            Some(crate::engine::SHOT_ID) => Event::ShotSaved,
+            _ => return,
+        };
+        let _ = out.out.send(Out::Event(reply));
     }
 
     fn set_hwdec(&self, value: &str) {

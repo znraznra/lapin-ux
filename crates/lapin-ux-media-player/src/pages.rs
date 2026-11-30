@@ -130,6 +130,7 @@ impl App {
         self.selection = None;
         self.pages.clear();
         self.confirm_delete = None;
+        self.prefs.capturing = None;
         self.section = section;
     }
 

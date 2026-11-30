@@ -73,6 +73,8 @@ pub enum Event {
     Loaded,
     /// mpv refused a command that carried an id (see `Engine::seek_to`).
     Rejected { id: u64, why: String },
+    /// The screenshot asked for is written.
+    ShotSaved,
     /// A value for the statistics: (mpv property, text to show).
     Stat(String, String),
     /// The file ended by itself (`error` is mpv's reason when it failed).
@@ -86,6 +88,11 @@ pub struct Engine {
     tx: mpsc::UnboundedSender<(Vec<Value>, Option<u64>)>,
 }
 
+/// `request_id` of the first option from the Advanced page; each later one counts
+/// up from it, so every id from here to [`SHOT_ID`] belongs to one of them.
+pub const OPTION_ID: u64 = 8000;
+/// `request_id` of a screenshot.
+pub const SHOT_ID: u64 = 9000;
 /// `request_id` of seeks, so a refused seek (a stream that cannot seek) is told apart.
 pub const SEEK_ID: u64 = 9001;
 /// `request_id` of adding a subtitle file, so a file that cannot be read is reported.
@@ -114,6 +121,14 @@ impl Engine {
     }
     pub fn set(&self, name: &str, value: Value) {
         self.command(vec![json!("set_property"), json!(name), value]);
+    }
+    /// Set an option from text, and be told under `id` if the engine does not take it.
+    pub fn set_option(&self, name: &str, value: &str, id: u64) {
+        self.command_with_id(vec![json!("set_property"), json!(name), json!(value)], id);
+    }
+    /// Write the picture of the video, without subtitles or other text, to `path`.
+    pub fn screenshot(&self, path: &str) {
+        self.command_with_id(vec![json!("screenshot-to-file"), json!(path), json!("video")], SHOT_ID);
     }
     pub fn seek_to(&self, seconds: f64) {
         self.command_with_id(vec![json!("seek"), json!(seconds), json!("absolute")], SEEK_ID);
@@ -187,6 +202,7 @@ pub fn parse_line(line: &str) -> Vec<Event> {
         let err = v.get("error").and_then(Value::as_str).unwrap_or("success");
         return match v.get("request_id").and_then(Value::as_u64) {
             Some(id) if err != "success" => vec![Event::Rejected { id, why: err.to_string() }],
+            Some(SHOT_ID) => vec![Event::ShotSaved],
             _ => Vec::new(),
         };
     }
