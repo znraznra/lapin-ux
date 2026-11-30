@@ -73,6 +73,8 @@ pub enum Event {
     Loaded,
     /// mpv refused a command that carried an id (see `Engine::seek_to`).
     Rejected { id: u64, why: String },
+    /// A value for the statistics: (mpv property, text to show).
+    Stat(String, String),
     /// The file ended by itself (`error` is mpv's reason when it failed).
     Ended { error: Option<String> },
     Failed(String),
@@ -130,9 +132,6 @@ impl Engine {
     pub fn set_filter(&self, filter: &str, seq: u64) {
         self.command_with_id(vec![json!("set_property"), json!("vf"), json!(filter)], FILTER_ID + seq);
     }
-    pub fn frame_step(&self) {
-        self.command(vec![json!("frame-step")]);
-    }
 }
 
 pub fn config_dir() -> PathBuf {
@@ -169,7 +168,16 @@ fn private_folder(base: &Path) -> Option<PathBuf> {
 const OBSERVED: &[&str] = &[
     "pause", "time-pos", "duration", "volume", "mute", "speed", "media-title", "metadata", "vid",
     "audio-device-list", "audio-device",
+    // the statistics (info::STATS)
+    "file-format", "video-codec", "video-params/w", "video-params/h", "container-fps", "video-bitrate", "frame-drop-count",
+    "decoder-frame-drop-count", "hwdec-current", "audio-codec-name", "audio-params/samplerate", "audio-params/channel-count", "audio-bitrate",
 ];
+
+/// Whether the window follows this property.
+#[cfg(test)]
+pub(crate) fn observes(name: &str) -> bool {
+    OBSERVED.contains(&name)
+}
 
 /// One line from mpv's socket, as events. Pure, so it is tested without mpv.
 pub fn parse_line(line: &str) -> Vec<Event> {
@@ -245,6 +253,7 @@ pub(crate) fn property(name: &str, data: &Value) -> Vec<Event> {
             }
             out
         }
+        n if super::info::STATS.iter().any(|(s, _)| *s == n) => vec![Event::Stat(n.into(), super::info::stat_text(data))],
         _ => Vec::new(),
     }
 }

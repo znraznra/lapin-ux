@@ -127,12 +127,14 @@ impl App {
     // ---- moving around ----
 
     pub(super) fn show_section(&mut self, section: Section) {
+        self.selection = None;
         self.pages.clear();
         self.confirm_delete = None;
         self.section = section;
     }
 
     pub(super) fn open_page(&mut self, page: Page) {
+        self.selection = None;
         self.confirm_delete = None;
         // A playlist is picked in the sidebar, so it starts afresh.
         if matches!(page, Page::Playlist(_)) {
@@ -144,6 +146,7 @@ impl App {
     }
 
     pub(super) fn go_back(&mut self) {
+        self.selection = None;
         self.confirm_delete = None;
         self.pages.pop();
     }
@@ -355,6 +358,36 @@ impl App {
         self.tracks.iter().filter(|t| t.kind == kind && library::matches(t, &self.search)).collect()
     }
 
+    /// The songs the page on screen lists, in its order: what Select all picks.
+    /// Pages that show cards or stations list none.
+    pub(super) fn shown_songs(&self) -> Vec<Song> {
+        let numbers = match self.pages.last() {
+            Some(Page::Album(key)) => self.catalog.album(key).map(|a| a.tracks.clone()),
+            Some(Page::Artist(name)) => catalog::group(&self.catalog.artists, name).map(|g| g.tracks.clone()),
+            Some(Page::Genre(name)) => catalog::group(&self.catalog.genres, name).map(|g| g.tracks.clone()),
+            Some(Page::Year(year)) => catalog::group(&self.catalog.years, &year.to_string()).map(|g| g.tracks.clone()),
+            Some(Page::Composer(name)) => catalog::group(&self.catalog.composers, name).map(|g| g.tracks.clone()),
+            Some(Page::Folder(dir)) => Some(catalog::folder(&self.tracks, dir).1),
+            Some(Page::Playlist(id)) => return self.playlists.get(*id).map(|p| p.songs.clone()).unwrap_or_default(),
+            Some(Page::RecentlyPlayed) => Some(catalog::recently_played(&self.tracks, &self.played)),
+            Some(Page::TopPicks) => Some(self.top_picks(LONG)),
+            None => {
+                let tracks = match self.section {
+                    Section::Songs => self.visible_tracks(Kind::Audio),
+                    Section::Favourites => self.favourite_tracks(),
+                    Section::Videos if !self.video_on => self.visible_tracks(Kind::Video),
+                    _ => Vec::new(),
+                };
+                return tracks.into_iter().map(Song::from).collect();
+            }
+        };
+        self.tracks_at(&numbers.unwrap_or_default()).into_iter().map(Song::from).collect()
+    }
+
+    fn favourite_tracks(&self) -> Vec<&Track> {
+        self.visible_tracks(Kind::Audio).into_iter().filter(|t| self.favourites.contains(t.path.to_string_lossy().as_ref())).collect()
+    }
+
     /// The most played songs, most played first.
     fn top_picks(&self, n: usize) -> Vec<usize> {
         let count = |t: &Track| self.plays.get(t.path.to_string_lossy().as_ref()).copied().unwrap_or(0);
@@ -398,10 +431,7 @@ impl App {
                 self.titled(title, None, self.cards_or_empty(cards))
             }
             Section::Songs => self.titled(title, None, self.track_rows(self.visible_tracks(Kind::Audio))),
-            Section::Favourites => {
-                let songs = self.visible_tracks(Kind::Audio).into_iter().filter(|t| self.favourites.contains(t.path.to_string_lossy().as_ref())).collect();
-                self.titled(title, None, self.track_rows(songs))
-            }
+            Section::Favourites => self.titled(title, None, self.track_rows(self.favourite_tracks())),
             // The others draw their own pages.
             _ => self.empty(""),
         }

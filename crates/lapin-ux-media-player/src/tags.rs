@@ -143,7 +143,7 @@ fn number_of(text: &str) -> u32 {
 /// Runs a command with a time limit and returns what it printed (at most 1 MB).
 /// A broken file must never leave the player waiting.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Ran {
+pub(crate) enum Ran {
     Done,
     /// The program ran and said no (a file it cannot read).
     Failed,
@@ -151,7 +151,7 @@ enum Ran {
     TimedOut,
 }
 
-fn run_limited(mut cmd: Command, seconds: u64) -> Option<(Ran, Vec<u8>)> {
+pub(crate) fn run_limited(mut cmd: Command, seconds: u64) -> Option<(Ran, Vec<u8>)> {
     let mut child = cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok()?;
     let mut out = child.stdout.take()?;
     let reader = std::thread::spawn(move || {
