@@ -42,9 +42,10 @@ is an ordinary choice of yours, so other desktops that read the same default see
 - `lapin-ux-cosmic-term` (COSMIC Terminal with familiar title bars) stays installable: Lapin
   Terminal does not replace a COSMIC package, so it is in `LAPIN_PKGS` (removed on uninstall)
   but not in `STOCK`.
-- Uninstall: `pacman -R lapin-ux-terminal` or `./uninstall.sh`. Your Terminal settings in
-  `~/.config/dev.lapinux.Terminal` are kept. If you had picked Terminal as your default, pick
-  another one in Settings afterwards.
+- Uninstall: `sudo pacman -R lapin-ux-terminal` removes only Terminal. `./uninstall.sh`, run
+  from the repository root, removes all of Lapin UX, Terminal included. Either way your Terminal
+  settings in `~/.config/dev.lapinux.Terminal` are kept. If you had picked Terminal as your
+  default, pick another one in Settings afterwards.
 
 ## Rebuilding and upstream
 ```sh

@@ -9,7 +9,7 @@
 #
 # Build:  cd packaging/arch-terminal && makepkg -sfi
 #         (-f rebuilds after a git pull; without it makepkg reinstalls the old build)
-# Undo:   sudo pacman -R lapin-ux-terminal   (or ./uninstall.sh)
+# Undo:   sudo pacman -R lapin-ux-terminal
 
 pkgname=lapin-ux-terminal
 pkgver=0.17.0
@@ -18,7 +18,7 @@ pkgdesc="Terminal for Lapin UX (fork of Alacritty)"
 arch=('x86_64' 'aarch64')
 url="https://github.com/znraznra/lapin-ux"
 license=('GPL-3.0-only' 'Apache-2.0' 'MIT')
-depends=('freetype2' 'fontconfig' 'libxkbcommon' 'libxkbcommon-x11' 'libgl')
+depends=('freetype2' 'fontconfig' 'libxkbcommon' 'libxkbcommon-x11' 'libxcursor' 'libxi' 'libgl')
 makedepends=('cargo' 'git' 'cmake' 'pkgconf' 'python')
 options=('!lto')
 
