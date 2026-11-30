@@ -18,7 +18,7 @@ pkgdesc="Terminal for Lapin UX (fork of Alacritty)"
 arch=('x86_64' 'aarch64')
 url="https://github.com/znraznra/lapin-ux"
 license=('GPL-3.0-only' 'Apache-2.0' 'MIT')
-depends=('freetype2' 'fontconfig' 'libxkbcommon' 'libgl')
+depends=('freetype2' 'fontconfig' 'libxkbcommon' 'libxkbcommon-x11' 'libgl')
 makedepends=('cargo' 'git' 'cmake' 'pkgconf' 'python')
 options=('!lto')
 
