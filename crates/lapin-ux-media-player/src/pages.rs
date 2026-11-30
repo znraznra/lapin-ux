@@ -555,7 +555,7 @@ impl App {
             Page::Folder(dir) => self.folder_page(dir),
             Page::Playlist(id) => self.playlist_page(*id),
             Page::RecentlyPlayed => self.song_page("Recently Played", catalog::recently_played(&self.tracks, &self.played)),
-            Page::TopPicks => self.song_page("Top Picks", self.top_picks(LONG)),
+            Page::TopPicks => self.song_page("Top Picks", self.top_picks(usize::MAX)),
         }
     }
 
@@ -569,8 +569,11 @@ impl App {
             None => container(icon::from_name("media-optical-symbolic").size(96)).center_x(Length::Fixed(COVER)).padding([48, 0]).class(theme::Container::Card).into(),
         };
         let mut about = column::with_capacity(3).spacing(8);
-        if !album.artist.is_empty() {
+        if catalog::group(&self.catalog.artists, &album.artist).is_some() {
             about = about.push(button::text(album.artist.clone()).on_press(Message::Open(Page::Artist(album.artist.clone()))));
+        } else if !album.artist.is_empty() {
+            // "Various artists", or an album artist no song is filed under
+            about = about.push(text::body(album.artist.clone()));
         }
         let count = plural(album.tracks.len(), "song");
         about = about.push(text::body(if album.year > 0 { format!("{} · {count}", album.year) } else { count }));

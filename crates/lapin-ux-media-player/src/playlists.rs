@@ -145,7 +145,18 @@ mod tests {
 
     #[test]
     fn saved_playlists_come_back_and_a_damaged_file_is_reported() {
-        let d = std::env::temp_dir().join(format!("lapin-mp-lists-{}", std::process::id()));
+        /// A folder this test made itself, removed however the test ends.
+        struct Scratch(std::path::PathBuf);
+        impl Drop for Scratch {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
+        let d = std::env::temp_dir().join(format!("lapin-mp-lists-{}-{nanos}", std::process::id()));
+        // fails instead of using a folder that is already there
+        std::fs::create_dir(&d).unwrap();
+        let _scratch = Scratch(d.clone());
         let file = d.join("playlists.json");
         assert_eq!(Playlists::load(&file).unwrap(), Playlists::default());
         let mut p = Playlists::default();
@@ -155,6 +166,5 @@ mod tests {
         assert_eq!(Playlists::load(&file).unwrap(), p);
         std::fs::write(&file, "not json").unwrap();
         assert!(Playlists::load(&file).is_err());
-        let _ = std::fs::remove_dir_all(d);
     }
 }
