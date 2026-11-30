@@ -3,7 +3,7 @@
 //! folders and what was played lately. Plain data over the library's tracks, which
 //! are referred to by their position in the library.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use crate::library::{Kind, Track};
@@ -127,26 +127,29 @@ fn albums(tracks: &[Track], music: &[usize]) -> Vec<Album> {
             folders.entry((t.album.as_str(), album_folder(&t.path))).or_default().push(i);
         }
     }
+    // Each album artist as first spelled in the library, so that one album in
+    // two folders is not split by the case of its tags.
+    let mut spelled: HashMap<String, &str> = HashMap::new();
+    for &i in music {
+        let artist = tracks[i].meta.album_artist.as_str();
+        if !artist.is_empty() {
+            spelled.entry(artist.to_lowercase()).or_insert(artist);
+        }
+    }
     let mut map: BTreeMap<AlbumKey, Vec<usize>> = BTreeMap::new();
     for ((name, folder), songs) in folders {
-        // The album artists the folder names, each as first spelled.
-        let mut artists: BTreeMap<String, &str> = BTreeMap::new();
-        for &i in &songs {
-            let artist = tracks[i].meta.album_artist.as_str();
-            if !artist.is_empty() {
-                artists.entry(artist.to_lowercase()).or_insert(artist);
-            }
-        }
+        // The album artists the folder names.
+        let artists: BTreeSet<String> = songs.iter().map(|&i| tracks[i].meta.album_artist.to_lowercase()).filter(|a| !a.is_empty()).collect();
         for i in songs {
             // A song without the tag joins the only album artist there is.
             // With several to choose from it stays with its folder.
             let tag = tracks[i].meta.album_artist.to_lowercase();
             let artist = match artists.get(&tag) {
-                Some(artist) => Some(*artist),
-                None if artists.len() == 1 => artists.values().next().copied(),
+                Some(artist) => Some(artist),
+                None if artists.len() == 1 => artists.first(),
                 None => None,
             };
-            let key = match artist {
+            let key = match artist.and_then(|a| spelled.get(a)) {
                 Some(artist) => AlbumKey { name: name.to_string(), artist: artist.to_string(), folder: PathBuf::new() },
                 None => AlbumKey { name: name.to_string(), artist: String::new(), folder: folder.clone() },
             };
@@ -355,6 +358,22 @@ mod tests {
         assert_eq!(c.albums.len(), 1);
         assert_eq!(c.albums[0].artist, "A");
         assert_eq!(c.albums[0].tracks.len(), 3);
+    }
+
+    #[test]
+    fn the_case_of_an_album_artist_tag_does_not_split_an_album_across_folders() {
+        let mut tracks = vec![song("/m/x/Mix/a.mp3"), song("/m/y/Mix/b.mp3"), song("/m/y/Mix/c.mp3")];
+        for t in &mut tracks {
+            t.album = "Mix".into();
+        }
+        tracks[0].meta.album_artist = "Group".into();
+        tracks[1].meta.album_artist = "group".into();
+        let c = Catalog::build(&tracks);
+        assert_eq!(c.albums.len(), 1);
+        assert_eq!(c.albums[0].artist, "Group");
+        assert_eq!(c.albums[0].tracks.len(), 3);
+        tracks[1].meta.album_artist = "Other".into();
+        assert_eq!(Catalog::build(&tracks).albums.len(), 2);
     }
 
     #[test]
