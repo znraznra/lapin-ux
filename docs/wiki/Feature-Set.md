@@ -39,6 +39,7 @@ Familiar frame (sidebar, Find a setting in the title bar, Home), cards for every
 - **Get Started**: Wi-Fi, light/dark, optional pointers.
 - Snipping (Super+Shift+S): rectangle, window, full screen (no markup editor yet).
 - Clipboard history and emoji (Super+V, Super+.).
+- Terminal (optional): a fork of Alacritty under its own name and settings, installed next to your other terminals without changing any default app. Its Lapin window, menus and settings are still to come.
 
 ## Sign-in
 Lock and sign-in screens (`lapin-ux-greeter`): big clock, blurred panel, round picture, fingerprint via fprintd, Howdy face unlock, accessibility/keyboard/session/power flyouts, on-screen keyboard.
