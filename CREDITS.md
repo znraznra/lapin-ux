@@ -27,6 +27,13 @@ the end of `install.sh`) downloads the pack on your own computer from
 converts it to an X cursor theme for your own use under its author's name,
 and makes it your pointer.
 
+**Radio station directory.** Media Player's *Find stations* searches
+[Radio Browser](https://www.radio-browser.info/), a community directory of
+internet radio stations. Its homepage states that the data is public domain
+and the software GPL. No station list is shipped, and the directory is
+contacted only when you search or update. Station names, logos and streams
+belong to the stations.
+
 Installed packages put every licence in `/usr/share/licenses/lapin-ux-desktop-git/`.
 
 **Trademarks.** Microsoft, Windows, Fluent and Selawik are

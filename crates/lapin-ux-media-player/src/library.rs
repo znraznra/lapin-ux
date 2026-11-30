@@ -211,6 +211,9 @@ pub struct Station {
     pub genre: String,
     #[serde(default)]
     pub favourite: bool,
+    /// The radio-browser.info id, for a station added from that directory.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub uuid: String,
 }
 
 pub fn stations_path() -> PathBuf {

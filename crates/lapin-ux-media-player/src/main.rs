@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-only
 //! Lapin Media Player (#222): music library, radio and video, on an mpv engine.
 //! It follows the light or dark choice of the session like every other Lapin
-//! window. Nothing is fetched from the network until the user plays an
-//! address or a station they added themselves.
+//! window. The network is used only when the user asks: playing an address or
+//! a station, searching or updating from the station directory, or saving a
+//! station that has a logo.
 
 mod advanced;
 mod catalog;
@@ -17,6 +18,8 @@ mod pick;
 mod playlists;
 mod positions;
 mod prefs;
+mod radio;
+mod radio_page;
 mod settings;
 mod tags;
 mod video;
@@ -369,15 +372,9 @@ enum Message {
     AskInput(String),
     AskSubmit,
     AskCancel,
-    StationName(String),
-    StationUrl(String),
-    StationGenre(String),
-    StationSave,
-    StationDelete(usize),
-    StationFavourite(usize),
     /// Star or unstar a song, by file path.
     ToggleFavourite(String),
-    StationCancel,
+    Radio(radio_page::Msg),
     Shutdown,
     /// The size of the picture area.
     AreaSize(Size),
@@ -475,8 +472,7 @@ struct App {
     playback: u64,
     /// Why videos open in their own window. Kept apart from the notices about single files.
     fallback: Option<String>,
-    /// Name, address, genre of the station being added.
-    new_station: Option<(String, String, String)>,
+    radio: radio_page::State,
     about: bool,
     start: Vec<String>,
     /// Number of times each file was played, for Made for You.
@@ -668,6 +664,7 @@ impl App {
         // the last picture is not this item's, even when the engine stays the same
         self.frame = None;
         self.playback += 1;
+        self.radio.forget();
         self.index = at;
         self.playing = Some(item.clone());
         // A station keeps its star and stream title whichever way it was reached
@@ -723,6 +720,7 @@ impl App {
         self.finish_playback();
         self.index = at;
         self.station = None;
+        self.radio.forget();
         self.now = Now { title: item.title.clone(), artist: item.artist.clone(), ..Default::default() };
         self.playing = Some(item);
         self.confirmed_pos = 0.0;
@@ -758,6 +756,7 @@ impl App {
     fn finish_playback(&mut self) {
         self.note_position();
         self.playback += 1;
+        self.radio.forget();
         self.index = None;
         self.playing = None;
         self.now = Now::default();
@@ -791,11 +790,11 @@ impl App {
                 return;
             }
         }
+        if self.on_radio() && ended {
+            return; // a station that ended dropped; the notice says so
+        }
         if ended && !failed && self.repeat == Repeat::One {
             return self.play_index(i);
-        }
-        if self.station.is_some() && ended {
-            return; // a station that ended dropped; the notice says so
         }
         let next = if self.shuffle && n > 1 {
             let mut j = pseudo_random(n);
@@ -902,12 +901,12 @@ impl App {
             // kept by `handle`, which knows which engine sent it
             E::Stat(..) => {}
             E::Title(t) => {
-                if !t.is_empty() && (self.now.title.is_empty() || self.station.is_some()) {
+                if !t.is_empty() && (self.now.title.is_empty() || self.on_radio()) {
                     self.now.title = t;
                 }
             }
             E::Artist(a) => {
-                if !a.is_empty() || self.station.is_none() {
+                if !a.is_empty() || !self.on_radio() {
                     self.now.artist = if a.is_empty() { self.now.artist.clone() } else { a };
                 }
             }
@@ -923,21 +922,31 @@ impl App {
                 self.awaiting_start = false;
                 self.notice = None;
                 self.fail_streak = 0;
+                self.station_loaded();
                 self.continue_where_left();
             }
             E::ShotSaved => self.shot_saved(),
             // The end of the file that was just replaced, not of the new one.
             E::Ended { .. } if self.awaiting_start => {}
             E::Ended { error: Some(why) } => {
+                // a station that was playing is tried again, and says so itself
+                if self.station_dropped() {
+                    return;
+                }
                 self.notice = Some(match self.station {
                     Some(i) => format!("{} could not be played ({why}). Check the address in Radio.", self.stations.get(i).map(|s| s.name.as_str()).unwrap_or("The station")),
                     None => format!("{} could not be played ({why}).", self.now.title),
                 });
-                if self.station.is_none() {
+                // the queue is never stepped past a station
+                if !self.on_radio() {
                     self.step(true, true, true);
                 }
             }
-            E::Ended { error: None } => self.step(true, true, false),
+            E::Ended { error: None } => {
+                if !self.station_dropped() {
+                    self.step(true, true, false);
+                }
+            }
             E::Failed(why) => {
                 self.engine = None;
                 self.stats_music.clear();
@@ -1069,7 +1078,7 @@ impl App {
             }
             Action::AddStation => {
                 self.show_section(Section::Radio);
-                self.new_station = Some(Default::default());
+                self.radio.form = Some(Default::default());
             }
             Action::PlayPause => {
                 // Same as the button in the bar: with a queue and nothing
@@ -1464,6 +1473,7 @@ impl App {
                         }
                     }
                     self.save_stations();
+                    self.load_logos();
                     if self.notice.is_none() {
                         self.notice = Some(format!("Added {added} station{}.", if added == 1 { "" } else { "s" }));
                     }
@@ -1542,7 +1552,7 @@ impl App {
             [self.now.artist.as_str(), self.now.album.as_str()].iter().filter(|s| !s.is_empty()).copied().collect::<Vec<_>>().join(" - ")
         };
         let shown = self.drag.map(f64::from).unwrap_or(if self.now.dur > 0.0 { self.now.pos / self.now.dur } else { 0.0 });
-        let live = self.station.is_some() && self.now.dur <= 0.0;
+        let live = self.on_radio() && self.now.dur <= 0.0;
         let mut centre = column::with_capacity(3).spacing(2).align_x(Alignment::Center).push(text::heading(title)).push(text::caption(sub));
         if !live {
             let seek = slider(0.0..=1.0f32, shown as f32, Message::SeekDrag)
@@ -1563,13 +1573,17 @@ impl App {
             centre = centre.push(text::caption("Live"));
         }
         let mut card = row::with_capacity(3).spacing(12).align_y(Alignment::Center);
-        card = card.push(container(icon::from_name("audio-x-generic-symbolic").size(40)).padding(8).class(theme::Container::Card));
+        let art: Element<'_, Message> = match self.station_logo() {
+            Some(logo) => lapin_ux_ui::a11y::hidden(cosmic::widget::image(logo).width(40).height(40)),
+            None => icon::from_name("audio-x-generic-symbolic").size(40).into(),
+        };
+        card = card.push(container(art).padding(8).class(theme::Container::Card));
         card = card.push(centre.width(Length::Fill));
         if let Some(i) = self.station {
             let fav = self.stations.get(i).is_some_and(|s| s.favourite);
-            card = card.push(icon_btn(if fav { "starred-symbolic" } else { "non-starred-symbolic" }, if fav { "Remove from favourites" } else { "Add to favourites" }, Message::StationFavourite(i)));
+            card = card.push(icon_btn(if fav { "starred-symbolic" } else { "non-starred-symbolic" }, if fav { "Remove from favourites" } else { "Add to favourites" }, Message::Radio(radio_page::Msg::Favourite(i))));
         }
-        if self.station.is_none() {
+        if !self.on_radio() {
             if let Some(item) = &self.playing {
                 let fav = self.favourites.contains(&item.target);
                 card = card.push(icon_btn(if fav { "starred-symbolic" } else { "non-starred-symbolic" }, if fav { "Remove from favourites" } else { "Add to favourites" }, Message::ToggleFavourite(item.target.clone())));
@@ -1613,50 +1627,11 @@ impl App {
                     }
                 }
             }
-            Section::Radio => self.radio(),
+            Section::Radio => self.radio_page(),
             Section::MadeForYou => self.made_for_you(),
             Section::Settings => self.settings_page(),
             _ => self.library_section(),
         }
-    }
-
-    fn radio(&self) -> Element<'_, Message> {
-        let mut col = column::with_capacity(self.stations.len() + 3).spacing(8).padding(16);
-        col = col.push(
-            row::with_capacity(2)
-                .spacing(8)
-                .align_y(Alignment::Center)
-                .push(text::title3("Radio").width(Length::Fill))
-                .push(button::standard("Add station").on_press(Message::Do(Action::AddStation))),
-        );
-        if let Some((name, url, genre)) = &self.new_station {
-            let ok = !name.trim().is_empty() && library::valid_stream_url(url);
-            let form = column::with_capacity(5)
-                .spacing(8)
-                .push(text_input::text_input("Name", name).on_input(Message::StationName))
-                .push(text_input::text_input("Stream address (https://...)", url).on_input(Message::StationUrl))
-                .push(text_input::text_input("Genre (optional)", genre).on_input(Message::StationGenre))
-                .push(text::caption(if url.is_empty() || ok || name.trim().is_empty() { "" } else { "The address must start with http:// or https://." }))
-                .push(row::with_capacity(2).spacing(8).push(button::suggested("Save").on_press_maybe(ok.then_some(Message::StationSave))).push(button::standard("Cancel").on_press(Message::StationCancel)));
-            col = col.push(container(form).padding(12).class(theme::Container::Card));
-        }
-        if self.stations.is_empty() && self.new_station.is_none() {
-            col = col.push(text::body("No stations yet. Add the stations you listen to: a name and a stream address. Nothing is contacted until you play one."));
-        }
-        for (i, s) in self.stations.iter().enumerate() {
-            if !self.search.is_empty() && !s.name.to_lowercase().contains(&self.search.to_lowercase()) {
-                continue;
-            }
-            let info = column::with_capacity(2).push(text::body(s.name.clone())).push(text::caption(s.genre.clone()));
-            let line = row::with_capacity(4)
-                .spacing(8)
-                .align_y(Alignment::Center)
-                .push(button::custom(row::with_capacity(2).spacing(12).align_y(Alignment::Center).push(icon::from_name("network-wireless-symbolic").size(16)).push(info)).width(Length::Fill).padding([6, 12]).class(lapin_ux_ui::nav_item(self.station == Some(i))).on_press(Message::PlayStation(i)))
-                .push(button::icon(icon::from_name(if s.favourite { "starred-symbolic" } else { "non-starred-symbolic" })).name("Favourite").on_press(Message::StationFavourite(i)))
-                .push(button::icon(icon::from_name("edit-delete-symbolic")).name("Delete station").on_press(Message::StationDelete(i)));
-            col = col.push(line);
-        }
-        scrollable(col).height(Length::Fill).into()
     }
 
     /// Made for You: mixes from how often you played things, kept on this computer.
@@ -2107,14 +2082,7 @@ impl App {
                 }
             }
             Message::PlayList(items, i) => self.play_list(items.as_ref().clone(), i),
-            Message::PlayStation(i) => {
-                if let Some(s) = self.stations.get(i).cloned() {
-                    self.queue = vec![Item { title: s.name.clone(), artist: s.genre.clone(), target: s.url, stream: true, kind: Kind::Audio }];
-                    self.fail_streak = 0;
-                    self.play_index(0);
-                    self.station = Some(i);
-                }
-            }
+            Message::PlayStation(i) => self.play_station(i),
             Message::PlayPause => return self.do_action(Action::PlayPause),
             Message::Next => return self.do_action(Action::Next),
             Message::Prev => return self.do_action(Action::Prev),
@@ -2231,39 +2199,7 @@ impl App {
                 }
                 self.ask = None;
             }
-            Message::StationName(s) => {
-                if let Some(f) = &mut self.new_station {
-                    f.0 = s;
-                }
-            }
-            Message::StationUrl(s) => {
-                if let Some(f) = &mut self.new_station {
-                    f.1 = s;
-                }
-            }
-            Message::StationGenre(s) => {
-                if let Some(f) = &mut self.new_station {
-                    f.2 = s;
-                }
-            }
-            Message::StationSave => {
-                if let Some((name, url, genre)) = self.new_station.take() {
-                    self.stations.push(Station { name: name.trim().into(), url: url.trim().into(), genre: genre.trim().into(), ..Default::default() });
-                    self.save_stations();
-                }
-            }
-            Message::StationCancel => self.new_station = None,
-            Message::StationDelete(i) => {
-                if i < self.stations.len() {
-                    self.stations.remove(i);
-                    self.station = match self.station {
-                        Some(s) if s == i => None,
-                        Some(s) if s > i => Some(s - 1),
-                        o => o,
-                    };
-                    self.save_stations();
-                }
-            }
+            Message::Radio(msg) => return self.radio_msg(msg),
             Message::SetDevice(name) => {
                 for e in [&self.engine, &self.video].into_iter().flatten() {
                     e.set("audio-device", json!(name));
@@ -2277,12 +2213,6 @@ impl App {
                 self.device = name;
             }
             Message::ToggleFavourite(path) => self.toggle_favourite(path),
-            Message::StationFavourite(i) => {
-                if let Some(s) = self.stations.get_mut(i) {
-                    s.favourite = !s.favourite;
-                    self.save_stations();
-                }
-            }
             Message::Shutdown => {
                 self.note_position();
                 let mut any = false;
@@ -2352,7 +2282,7 @@ impl cosmic::Application for App {
             ask: None,
             playback: 0,
             fallback: None,
-            new_station: None,
+            radio: Default::default(),
             about: false,
             start,
             favourites: std::fs::read_to_string(favourites_path()).ok().and_then(|s| serde_json::from_str::<Vec<String>>(&s).ok()).unwrap_or_default().into_iter().collect(),
@@ -2427,7 +2357,10 @@ impl cosmic::Application for App {
             }
         }
         match library::load_stations() {
-            Ok(list) => app.stations = list,
+            Ok(list) => {
+                app.stations = list;
+                app.load_logos();
+            }
             Err(why) => {
                 app.stations_error = true;
                 app.notice = Some(format!("Your saved stations could not be read ({why}). They are left as they are."));
@@ -2468,6 +2401,10 @@ impl cosmic::Application for App {
 
     fn update(&mut self, message: Message) -> Task<Message> {
         let mut task = self.handle(message);
+        // a dropped station is tried again after a pause
+        if let Some(wait) = self.reconnect_timer() {
+            task = Task::batch([task, wait]);
+        }
         // the mini player has no menus, and the right-click menu goes with the picture
         let picture = self.video_on && (self.fullscreen || (self.pages.is_empty() && self.section == Section::Videos));
         if self.menu.is_some_and(|m| self.mini || (m.id == MenuId::Video && !picture)) {

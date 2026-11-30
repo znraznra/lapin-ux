@@ -1,6 +1,6 @@
 # Media Player (`lapin-ux-media-player`)
 
-An offline player for music, radio and video (#222). App ID `dev.lapinux.MediaPlayer`, package `lapin-ux-media-player`. Start search finds "Media Player"; About and Apps say "Lapin Media Player". Nothing leaves the computer until you play a station you added yourself or type a web address into Open.
+An offline player for music and video, with internet radio when you ask for it (#222). App ID `dev.lapinux.MediaPlayer`, package `lapin-ux-media-player`. Start search finds "Media Player"; About and Apps say "Lapin Media Player". Nothing leaves the computer until you ask for it: playing a station, typing a web address into Open, searching or updating from the station directory, or adding or saving a station that has a logo.
 
 ## Engine
 
@@ -66,9 +66,17 @@ Limits: custom tag frames and extended file attributes may be dropped by a save,
 - A file that fails to open is skipped; when every queue item fails in a row playback stops with a notice instead of cycling. Repeat One does not replay a failed file. mpv's end-of-file event for the file being replaced is ignored, so changing tracks never skips one. A refused seek (for example in a live stream) puts the position back and shows a notice. Streams are not counted in play counts.
 - If the stations file cannot be read, the player shows a notice and does not overwrite it; a missing file just means no stations yet.
 - Without `XDG_RUNTIME_DIR` the mpv socket lives in a private (0700) folder under the temp directory, removed on exit. mpv is stopped if it does not start in time.
-- Radio has no built-in stations. You add a name and a stream address, import `.m3u` or `.json`, and export both. No network call happens until you play a station or open a web address.
 - Play counts are kept in `~/.config/dev.lapinux.MediaPlayer/plays.json` and the time each file was last played in `played.json` beside it. They drive Listen Now and Made for You, and clearing the play history removes both. If they cannot be saved, the player says so. Stations are saved in the same folder, written atomically.
 - Icon-only buttons have accessible names and the surfaces are grouped with `lapin_ux_ui::a11y::group`.
+
+## Radio
+
+- There are no built-in stations. Add one with a name, a stream address, and an optional genre and logo (a picture address or a file, PNG or JPEG), or import `.m3u` or `.json`. Both formats can be exported. Saved stations can be edited, deleted, made favourites and reordered (the move buttons are hidden while a filter is typed).
+- **Find stations** searches [radio-browser.info](https://www.radio-browser.info/) by name, genre and country. Its homepage states that the data is public domain and the software GPL. The directory is contacted only when you press Search, Show more or the update button, with a User-Agent that holds the player's name and version and nothing else. A result can be played without saving it, or added.
+- Updating brings the stations that came from the directory up to date and keeps their order and favourites. A station the directory no longer lists is kept as it was. Editing the name, address, genre or logo of such a station detaches it, so updates leave it alone.
+- A station that had played and then stops is tried again after 2, 5, 10, 20 and 30 seconds. One that never played is not retried, and a notice says it could not be played. A station that played for a minute gets all the tries again.
+- Directory requests and logo downloads go through `curl` (a package dependency) with `.curlrc` ignored, size and time limits, and HTTPS only for the directory. Logos are fetched when you add, save or update a station and kept in `~/.config/dev.lapinux.MediaPlayer/logos/`, so opening the player contacts nothing. Search results show no logos.
+- Directory addresses that are not public http or https addresses are left out. Host names are not looked up, so a public name that points at a private address is not caught.
 
 ## Media keys, MPRIS and sleep
 
@@ -111,7 +119,7 @@ Settings is the last item in the sidebar, and Edit > Preferences opens it too. I
 
 - Video in the window runs through libmpv (`libmpv2-sys`, raw bindings, linked at build time). The queue and MPRIS belong to the app and send their commands to whichever engine is playing. The separate mpv process is the engine for music, radio and the video fallback. The output device choice applies to both engines. `mpv` provides `libmpv.so` on Arch and is needed both to build the package and to run it.
 - A thread named `lapin-video` owns the mpv handle and a software render context. It reports through the same `engine::Event` type, so the rest of the player does not care which engine plays. Frames are drawn into an RGBA buffer at the size of the picture area (at most 1920x1080) and shown as an image. At most two frames wait for the window; a newer frame replaces an older one that was not shown.
-- `config=no` and an own config folder: the engine never reads or changes `~/.config/mpv`. Nothing touches the network until you play a station you added or open a web address.
+- `config=no` and an own config folder: the engine never reads or changes `~/.config/mpv`. The engine touches the network only to play a station or a web address.
 - **Hardware decoding** is a Settings switch, on by default: "Use the graphics card to play video". On means `hwdec=auto-safe`. Because the software render path cannot take pictures that stay on the card, methods that only work zero-copy (vaapi, nvdec, cuda, drm and similar) are changed to their `-copy` form, and if nothing worked `auto-copy-safe` is tried once. Off means software decoding. Changing the switch restarts the video engine and stops a playing video.
 - **Zero-copy** (a dmabuf imported into a wgpu texture, or a Wayland subsurface under the window) is not done. It needs changes below libcosmic's iced renderer and a per-driver import path, which is not small or safe to add here. The copy back costs some CPU on 4K but 1080p is fine. It stays a later stage.
 - The Video page has the picture, an auto-hiding control bar and the playlist beside it. The bar hides after about 3 s without mouse movement, shows on movement or any key, and never hides while paused. F or a double click enters full screen, Esc leaves it. In full screen the bar leaves out the Queue and Output device buttons. Stopping, or reaching the end of the queue, leaves the Video page and full screen. Icon-only buttons are named and surfaces are grouped for screen readers.
@@ -134,6 +142,8 @@ The filter graphs were checked for syntax with `ffmpeg` only. The rotation direc
 Menus and tags, not yet seen on a screen: each menu bar menu opens under its name and its second lists stay inside the window, also in a narrow window. A right click on the picture opens the video menu at the pointer, near each edge too, and Escape closes it. Show in Explorer selects the file. Statistics stays readable over bright and dark video. On a copy of a song, change a tag and the cover, save, and check that the library shows the change and the song still plays.
 
 Settings, not yet seen on a screen: the tab row wraps in a narrow window. Each choice on each page works while something plays and is still set after reopening. A long video continues where it was stopped. Volume matching, speakers and the evening filter can be heard. A screenshot is saved from the menus and the key, for video in the window and in the fallback window, in both formats and in a chosen folder. Subtitle choices change the text. Changed keys, double click and wheel work. An advanced option takes effect, a refused one says why, and copying `mpv.conf` leaves the file unchanged.
+
+Radio, not yet seen on a screen and no stream tried with a real mpv: search by name, genre and country, play a result, add it, and press Show more. The title in the transport card follows the stream. Add your own station with a logo, edit it, move it, make it a favourite, delete it, and export and import the list. Cut the network while a station plays and restore it. A wrong address gives a clear message. Update the directory stations. With the network off, search says the directory cannot be reached.
 
 ## Not yet
 
