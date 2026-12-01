@@ -59,6 +59,7 @@ The days Lapin UX was actually worked on, taken from the commit history of `main
 | Mon 30 Nov | Media Player (#222): settings pages for playback, sound, video, subtitles, library, network, keys and mouse, and advanced options, screenshots, long videos that continue where you stopped, and an opt-in copy of your own mpv settings. | Retest |
 | Mon 30 Nov | Media Player (#222): internet radio. Find stations in the Radio Browser directory, add your own with a logo, edit, reorder and update them, and a station that drops is tried again. | Retest |
 | Mon 30 Nov | Media Player (#222): an experimental switch, off by default, that draws video on the graphics card and sends it straight to the screen in full screen, with the usual route as fallback. The title bar now leaves the screen in full screen. | Retest |
+| Tue 1 Dec | Installing from `main` works again. Two Explorer patches changed the same code and the second no longer applied, so the details pane patch (#170) is rebuilt on top of Networks discovery (#153) and moved to 0043. | Retest |
 
 ## Phase dates
 

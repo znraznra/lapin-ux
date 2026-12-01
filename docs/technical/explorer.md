@@ -200,7 +200,7 @@ access, Favorites or Recent folds or unfolds its content, the chevron turns, and
 the thin line stays. On Networks and Recycle Bin the pane follows the selected
 item too, and the same empty message shows only while nothing is selected, instead
 of a stale or blank pane (the same goes for any tab with nothing selected).
-What the pane shows (#170, patch 0040): a drive adds File system and Address
+What the pane shows (#170, patch 0043): a drive adds File system and Address
 (the mount source, read from `/proc/self/mountinfo` by longest mount point) below
 its capacity; a deleted item in Recycle Bin shows Original location, Date deleted
 and Size (or the item count for a folder); a server or share under Networks, and
