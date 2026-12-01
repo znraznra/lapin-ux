@@ -1,4 +1,4 @@
-From 0145a0a5d4b9cf18f91473f9b4e8dcf3c2f1aacb Mon Sep 17 00:00:00 2001
+From ed6faeea0ac3126a315096a563887df2b902a5b7 Mon Sep 17 00:00:00 2001
 From: Znra <arnz.lee16@gmail.com>
 Date: Mon, 23 Nov 2026 14:24:05 +0800
 Subject: [PATCH] Explorer details pane: Home, This PC, Networks and Recycle
@@ -28,10 +28,10 @@ index 81b70b7..a919997 100644
  date-accessed = Date accessed
  dimensions = Dimensions
 diff --git a/src/app.rs b/src/app.rs
-index 60445ed..d4a632f 100644
+index fa039d2..0f6377e 100644
 --- a/src/app.rs
 +++ b/src/app.rs
-@@ -1249,15 +1249,28 @@ impl App {
+@@ -1253,15 +1253,28 @@ impl App {
      /// Lapin UX (#169, #170): pick an item on Home or This PC, so it shows
      /// highlighted and the details pane describes it.
      fn lapin_page_pick(&mut self, key: String) {
@@ -64,7 +64,7 @@ index 60445ed..d4a632f 100644
          self.lapin_page_selected = Some(key);
      }
  
-@@ -3689,7 +3702,9 @@ impl App {
+@@ -3693,7 +3706,9 @@ impl App {
                          children.push(preview);
                      }
  
@@ -75,11 +75,11 @@ index 60445ed..d4a632f 100644
                      {
                          children.push(item.preview_view(Some(&self.mime_app_cache), military_time));
 diff --git a/src/tab.rs b/src/tab.rs
-index c5d58d2..ad9cea7 100644
+index 5ef2630..9e171f3 100644
 --- a/src/tab.rs
 +++ b/src/tab.rs
-@@ -1333,6 +1333,35 @@ pub fn scan_network(uri: &str, sizes: IconSizes) -> Vec<Item> {
-     Vec::new()
+@@ -1479,6 +1479,35 @@ fn lapin_scan_smb_hosts() -> Vec<std::net::Ipv4Addr> {
+     found
  }
  
 +/// Lapin UX (#170): a stand-in item for a server or share that has no folder
@@ -114,7 +114,7 @@ index c5d58d2..ad9cea7 100644
  //TODO: organize desktop items based on display
  pub fn scan_desktop(
      tab_path: &PathBuf,
-@@ -2469,6 +2498,19 @@ impl Item {
+@@ -2615,6 +2644,19 @@ impl Item {
          row.into()
      }
  
@@ -134,7 +134,7 @@ index c5d58d2..ad9cea7 100644
      /// Lapin UX: the details as people know them: the name, a "Details"
      /// heading, then Type, Size, File location and the dates, with the values
      /// at the right.
-@@ -2489,6 +2531,47 @@ impl Item {
+@@ -2635,6 +2677,47 @@ impl Item {
          column = column.push(widget::space::vertical().height(Length::Fixed(f32::from(space_xxs))));
          column = column.push(widget::text::heading(fl!("details")));
          let Some(metadata) = self.file_metadata() else {
@@ -182,7 +182,7 @@ index c5d58d2..ad9cea7 100644
              return column.push(pair(fl!("type-column"), self.mime.to_string()));
          };
          let kind = if metadata.is_dir() {
-@@ -2535,12 +2618,26 @@ impl Item {
+@@ -2681,12 +2764,26 @@ impl Item {
                  .push(pair(fl!("used-space"), format!("{} ({})", format_size(used), fl!("bytes", bytes = used))))
                  .push(pair(fl!("free-space"), format!("{} ({})", format_size(free), fl!("bytes", bytes = free))))
                  .push(pair(fl!("capacity"), format!("{} ({})", format_size(total), fl!("bytes", bytes = total))))
@@ -209,7 +209,7 @@ index c5d58d2..ad9cea7 100644
          if let Some(parent) = self.path_opt().and_then(|p| p.parent()) {
              column = column.push(pair(fl!("file-location"), parent.display().to_string()));
          }
-@@ -7167,10 +7264,14 @@ impl Tab {
+@@ -7358,10 +7455,14 @@ impl Tab {
                  .iter()
                  .filter(|item| {
                      if item.selected {
@@ -228,7 +228,7 @@ index c5d58d2..ad9cea7 100644
                      } else {
                          false
                      }
-@@ -7197,6 +7298,13 @@ impl Tab {
+@@ -7388,6 +7489,13 @@ impl Tab {
          for item in selected_items.iter() {
              *mime_type_counts.entry(item.mime.to_string()).or_insert(0) += 1;
  
