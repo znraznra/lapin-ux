@@ -61,6 +61,7 @@ The days Lapin UX was actually worked on, taken from the commit history of `main
 | Mon 30 Nov | Media Player (#222): an experimental switch, off by default, that draws video on the graphics card and sends it straight to the screen in full screen, with the usual route as fallback. The title bar now leaves the screen in full screen. | Retest |
 | Tue 1 Dec | Installing from `main` works again. Two Explorer patches changed the same code and the second no longer applied, so the details pane patch (#170) is rebuilt on top of Networks discovery (#153) and moved to 0043. | Retest |
 | Mon 7 Dec | Lapin Media Player (#222) moved out of this repository into its own, [znraznra/lapin-media-player](https://github.com/znraznra/lapin-media-player). Lapin UX only offers it as an optional download and no longer builds or installs it. | None |
+| Mon 7 Dec | Lapin Terminal (#225) lives in its own repository, [znraznra/lapin-terminal](https://github.com/znraznra/lapin-terminal), and was never built into Lapin UX. Lapin UX only points to it as an optional download. | None |
 
 ## Phase dates
 
