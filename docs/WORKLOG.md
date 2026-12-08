@@ -62,6 +62,7 @@ The days Lapin UX was actually worked on, taken from the commit history of `main
 | Tue 1 Dec | Installing from `main` works again. Two Explorer patches changed the same code and the second no longer applied, so the details pane patch (#170) is rebuilt on top of Networks discovery (#153) and moved to 0043. | Retest |
 | Mon 7 Dec | Lapin Media Player (#222) moved out of this repository into its own, [znraznra/lapin-media-player](https://github.com/znraznra/lapin-media-player). Lapin UX only offers it as an optional download and no longer builds or installs it. | None |
 | Mon 7 Dec | Lapin Terminal (#225) lives in its own repository, [znraznra/lapin-terminal](https://github.com/znraznra/lapin-terminal), and was never built into Lapin UX. Lapin UX only points to it as an optional download. | None |
+| Tue 8 Dec | Lapin Explorer (#71) moved into its own repository, [znraznra/lapin-explorer](https://github.com/znraznra/lapin-explorer), with its patches. `install.sh` clones it at the pinned commit, builds it and installs it with Lapin UX in one step. The repository has to be public before this lands (Refs #71). | None |
 
 ## Phase dates
 

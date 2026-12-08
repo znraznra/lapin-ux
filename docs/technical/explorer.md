@@ -3,7 +3,10 @@
 [Back to the technical reference](../TECHNICAL.md)
 
 **Explorer** (`lapin-explorer`, #71): COSMIC Files at the pinned commit with the
-patches in `packaging/lapin-ux-files/` (after the dialog patch), installed in
+patches in the separate [`lapin-explorer`](https://github.com/znraznra/lapin-explorer)
+repository (`patches/explorer/`, after `patches/dialog/`). `install.sh` clones
+it at the commit pinned in `packaging/arch/PKGBUILD` (`_explorer_commit`), builds
+the package there and installs it with the rest of Lapin UX. It is installed in
 place of `cosmic-files` (it provides and conflicts with it, and with the
 optional `lapin-ux-cosmic-files`), so it stays the default file manager. Every
 Lapin look is gated on `config::lapin_session()`; in COSMIC's own session it is
@@ -251,7 +254,7 @@ Only the page scrolls: the tab bar and OK, Cancel and Apply stay in place,
 because the Lapin arm of `view_window` returns early without the outer
 scrollable that wraps every other window. COSMIC's own session keeps its
 resizable window (`config::lapin_session()`). Patch:
-`packaging/lapin-ux-files/0034`.
+`patches/explorer/0034` (lapin-explorer).
 
 ## Name and About (#173)
 
@@ -264,7 +267,7 @@ Explorer, its version (from `/usr/share/lapin-ux/version`), the Lapin UX and
 support links, and credits COSMIC Files by System76 (GPL-3.0-only). No
 developer contact is listed because the About widget turns those into mail
 links. The Explorer app icon is not part of this change. Patch
-`packaging/lapin-ux-files/0034-*`; outside a Lapin session both strings and the
+`patches/explorer/0034-*` (lapin-explorer); outside a Lapin session both strings and the
 About page are stock.
 
 ## Your folder and Home (#216)
@@ -275,7 +278,7 @@ name when no full name is set (`config::lapin_user_label()`). It is used in the
 sidebar tree, the address bar and tab titles (`folder_name`), the Open and Save
 dialog sidebar, the quick-access tiles and the favourite's `display_name`.
 Outside a Lapin session the folder stays "Home" as in stock COSMIC. Patch
-`packaging/lapin-ux-files/0042-*`.
+`patches/explorer/0042-*` (lapin-explorer).
 
 ## Details view columns on one line (#212)
 
@@ -284,5 +287,5 @@ single-line, clipped to their column, and end in "…" when the text is wider th
 the column (the heading keeps room for its sort arrow). The header row keeps its
 fixed height, so narrowing a column to its minimum never wraps a heading over
 the rows. Text widths are an estimate (`lapin_ellipsize`, shared with Home), so
-each cell also clips as a safety net. Patch `packaging/lapin-ux-files/0041-*`;
+each cell also clips as a safety net. Patch `patches/explorer/0041-*` (lapin-explorer);
 outside a Lapin session the columns are stock.
