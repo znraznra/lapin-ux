@@ -84,6 +84,46 @@ restore_pkgver() {
 }
 restore_pkgver
 trap restore_pkgver EXIT
+# Explorer (lapin-explorer) is built from its own repository at the commit
+# pinned in packaging/arch/PKGBUILD. It is built before Lapin UX so that a
+# failure here stops the install before anything is changed.
+explorer_repo=https://github.com/znraznra/lapin-explorer.git
+explorer_dir="${XDG_CACHE_HOME:-$HOME/.cache}/lapin-ux/lapin-explorer"
+explorer_commit=$(sed -n 's/^_explorer_commit=//p' packaging/arch/PKGBUILD | head -1)
+if [ -z "$explorer_commit" ]; then
+    echo "packaging/arch/PKGBUILD has no _explorer_commit pin." >&2
+    exit 1
+fi
+mkdir -p "$(dirname "$explorer_dir")"
+if [ ! -d "$explorer_dir/.git" ]; then
+    git clone -q "$explorer_repo" "$explorer_dir" || {
+        echo "Couldn't download Lapin Explorer from $explorer_repo." >&2
+        exit 1
+    }
+fi
+git -C "$explorer_dir" fetch -q origin || {
+    echo "Couldn't update Lapin Explorer from $explorer_repo." >&2
+    exit 1
+}
+# -f drops the pkgver line makepkg rewrote last time; build output stays.
+git -C "$explorer_dir" checkout -q -f --detach "$explorer_commit" || {
+    echo "Lapin Explorer has no commit $explorer_commit." >&2
+    exit 1
+}
+(cd "$explorer_dir" && makepkg -s --noconfirm --needed) || {
+    echo "Couldn't build Lapin Explorer. Nothing was installed." >&2
+    exit 1
+}
+mapfile -t explorer_pkgs < <(cd "$explorer_dir" && makepkg --packagelist)
+explorer_built=()
+for f in "${explorer_pkgs[@]}"; do
+    [ -f "$f" ] && explorer_built+=("$f")
+done
+if [ ${#explorer_built[@]} -eq 0 ]; then
+    echo "Lapin Explorer's build didn't produce a package." >&2
+    exit 1
+fi
+
 # Build (pulling in build dependencies), then install in one pacman step.
 # Some of Lapin UX's packages stand in for COSMIC's own parts (its portal,
 # greeter, OSD, touch keyboard, Settings). When the stock one is installed,
@@ -107,6 +147,7 @@ fi
 restore_pkgver
 built=()
 for f in "${want[@]}"; do [ -f "$f" ] && built+=("$f"); done
+built+=("${explorer_built[@]}")
 if [ ${#built[@]} -eq 0 ]; then
     echo "The build didn't produce any packages." >&2
     exit 1
