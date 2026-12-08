@@ -33,8 +33,9 @@ source=("cosmic-comp::git+https://github.com/pop-os/cosmic-comp.git#commit=${_co
         "0009-Lapin-UX-windows-reopen-at-their-last-size-and-place.patch"
         "0010-Lapin-UX-log-Print-Screen-keys-and-why-a-window-open.patch"
         "0011-Lapin-UX-the-lock-screen-s-blur-fades-in-and-out.patch"
-        "0012-Lapin-UX-the-pointer-theme-reloads-when-Lapin-s-sett.patch")
-sha256sums=('SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP')
+        "0012-Lapin-UX-the-pointer-theme-reloads-when-Lapin-s-sett.patch"
+        "0013-Lapin-UX-floating-windows-move-into-the-app-s-size-l.patch")
+sha256sums=('SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP')
 
 prepare() {
     cd cosmic-comp
