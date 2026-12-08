@@ -62,6 +62,7 @@ The days Lapin UX was actually worked on, taken from the commit history of `main
 | Tue 1 Dec | Installing from `main` works again. Two Explorer patches changed the same code and the second no longer applied, so the details pane patch (#170) is rebuilt on top of Networks discovery (#153) and moved to 0043. | Retest |
 | Mon 7 Dec | Lapin Media Player (#222) moved out of this repository into its own, [znraznra/lapin-media-player](https://github.com/znraznra/lapin-media-player). Lapin UX only offers it as an optional download and no longer builds or installs it. | None |
 | Mon 7 Dec | Lapin Terminal (#225) lives in its own repository, [znraznra/lapin-terminal](https://github.com/znraznra/lapin-terminal), and was never built into Lapin UX. Lapin UX only points to it as an optional download. | None |
+| Mon 7 Dec | Lapin Task Manager (`lapin-ux-taskmgr`) moved out of this repository into its own, [znraznra/lapin-task-manager](https://github.com/znraznra/lapin-task-manager). Lapin UX installs it as the `lapin-task-manager` package once the Lapin pacman repository is live, and the binary name stays `lapin-ux-taskmgr`, so Ctrl+Shift+Esc and Control Panel work unchanged. | Retest |
 
 ## Phase dates
 

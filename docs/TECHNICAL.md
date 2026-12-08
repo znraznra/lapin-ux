@@ -65,7 +65,6 @@ display manager ──> start-lapin-ux ──> lapin-ux-session
 | `lapin-ux-notifyd` | Notification server and toasts | yes |
 | `lapin-ux-session` | Compositor handshake and process supervisor. 2 tests. | no |
 | `lapin-ux-xembed` | XEmbed tray (X11/Wine icons) as StatusNotifierItems | no |
-| `lapin-ux-taskmgr` | Task Manager | yes |
 | `lapin-ux-control` | Control Panel | yes |
 | `lapin-ux-update` | Update (pacman + Flatpak + firmware) | yes |
 | `lapin-ux-welcome` | First-run setup | yes |
