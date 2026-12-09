@@ -52,6 +52,10 @@ _files_commit=3cc4b8003e8d08349c7ced8a9cdd10cdfa45d38c
 # dialog footer and the Explorer series) are applied to the COSMIC Files
 # checkout above. install.sh builds it as its own package from the same pin.
 _explorer_commit=3d3da55d023d4ccc812e5692f3f5242a8e41a99d
+# Task Manager (lapin-task-manager) is its own repository too. It is not a
+# dependency of this package: install.sh builds it from this pin and installs
+# it with Lapin UX in one step, so Ctrl+Shift+Esc works after install.
+_taskmgr_commit=85da0b8e7112213ec2dc088841bff0be9a268515
 source=("cosmic-comp::git+https://github.com/pop-os/cosmic-comp.git#commit=${_comp_commit}"
         "cosmic-greeter::git+https://github.com/pop-os/cosmic-greeter.git#commit=${_greeter_commit}"
         "cosmic-osk::git+https://github.com/pop-os/cosmic-osk.git#commit=${_osk_commit}"
@@ -306,7 +310,7 @@ package_lapin-ux-desktop-git() {
 
     cd "$_src"
     local bin
-    for bin in lapin-ux-session lapin-ux-shell lapin-ux-notifyd lapin-ux-xembed lapin-ux-taskmgr lapin-ux-control lapin-ux-update lapin-ux-welcome lapin-ux-photos; do
+    for bin in lapin-ux-session lapin-ux-shell lapin-ux-notifyd lapin-ux-xembed lapin-ux-control lapin-ux-update lapin-ux-welcome lapin-ux-photos; do
         install -Dm755 "$srcdir/target/release/$bin" "$pkgdir/usr/bin/$bin"
     done
     install -Dm755 data/session/start-lapin-ux        "$pkgdir/usr/bin/start-lapin-ux"

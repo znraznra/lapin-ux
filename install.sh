@@ -84,45 +84,55 @@ restore_pkgver() {
 }
 restore_pkgver
 trap restore_pkgver EXIT
-# Explorer (lapin-explorer) is built from its own repository at the commit
-# pinned in packaging/arch/PKGBUILD. It is built before Lapin UX so that a
-# failure here stops the install before anything is changed.
-explorer_repo=https://github.com/znraznra/lapin-explorer.git
-explorer_dir="${XDG_CACHE_HOME:-$HOME/.cache}/lapin-ux/lapin-explorer"
-explorer_commit=$(sed -n 's/^_explorer_commit=//p' packaging/arch/PKGBUILD | head -1)
-if [ -z "$explorer_commit" ]; then
-    echo "packaging/arch/PKGBUILD has no _explorer_commit pin." >&2
-    exit 1
-fi
-mkdir -p "$(dirname "$explorer_dir")"
-if [ ! -d "$explorer_dir/.git" ]; then
-    git clone -q "$explorer_repo" "$explorer_dir" || {
-        echo "Couldn't download Lapin Explorer from $explorer_repo." >&2
+# Companion apps (Lapin Explorer, Lapin Task Manager) live in their own
+# repositories. Each is built from the commit pinned in packaging/arch/PKGBUILD
+# (the _<name>_commit line) before Lapin UX, so a failure here stops the install
+# before anything is changed. build_companion <label> <repo> <cache dir name>
+# <pin variable> builds one and adds its package files to companion_built.
+companion_built=()
+build_companion() {
+    local label=$1 repo=$2 name=$3 var=$4 commit dir pkgs f
+    commit=$(sed -n "s/^${var}=//p" packaging/arch/PKGBUILD | head -1)
+    if [ -z "$commit" ]; then
+        echo "packaging/arch/PKGBUILD has no ${var} pin." >&2
+        exit 1
+    fi
+    dir="${XDG_CACHE_HOME:-$HOME/.cache}/lapin-ux/$name"
+    mkdir -p "$(dirname "$dir")"
+    if [ ! -d "$dir/.git" ]; then
+        git clone -q "$repo" "$dir" || {
+            echo "Couldn't download $label from $repo." >&2
+            exit 1
+        }
+    fi
+    git -C "$dir" fetch -q origin || {
+        echo "Couldn't update $label from $repo." >&2
         exit 1
     }
-fi
-git -C "$explorer_dir" fetch -q origin || {
-    echo "Couldn't update Lapin Explorer from $explorer_repo." >&2
-    exit 1
+    # -f drops the pkgver line makepkg rewrote last time; build output stays.
+    git -C "$dir" checkout -q -f --detach "$commit" || {
+        echo "$label has no commit $commit." >&2
+        exit 1
+    }
+    (cd "$dir" && makepkg -s --noconfirm --needed) || {
+        echo "Couldn't build $label. Nothing was installed." >&2
+        exit 1
+    }
+    mapfile -t pkgs < <(cd "$dir" && makepkg --packagelist)
+    local found=0
+    for f in "${pkgs[@]}"; do
+        if [ -f "$f" ]; then
+            companion_built+=("$f")
+            found=1
+        fi
+    done
+    if [ "$found" -eq 0 ]; then
+        echo "$label's build didn't produce a package." >&2
+        exit 1
+    fi
 }
-# -f drops the pkgver line makepkg rewrote last time; build output stays.
-git -C "$explorer_dir" checkout -q -f --detach "$explorer_commit" || {
-    echo "Lapin Explorer has no commit $explorer_commit." >&2
-    exit 1
-}
-(cd "$explorer_dir" && makepkg -s --noconfirm --needed) || {
-    echo "Couldn't build Lapin Explorer. Nothing was installed." >&2
-    exit 1
-}
-mapfile -t explorer_pkgs < <(cd "$explorer_dir" && makepkg --packagelist)
-explorer_built=()
-for f in "${explorer_pkgs[@]}"; do
-    [ -f "$f" ] && explorer_built+=("$f")
-done
-if [ ${#explorer_built[@]} -eq 0 ]; then
-    echo "Lapin Explorer's build didn't produce a package." >&2
-    exit 1
-fi
+build_companion "Lapin Explorer" https://github.com/znraznra/lapin-explorer.git lapin-explorer _explorer_commit
+build_companion "Lapin Task Manager" https://github.com/znraznra/lapin-task-manager.git lapin-task-manager _taskmgr_commit
 
 # Build (pulling in build dependencies), then install in one pacman step.
 # Some of Lapin UX's packages stand in for COSMIC's own parts (its portal,
@@ -147,7 +157,7 @@ fi
 restore_pkgver
 built=()
 for f in "${want[@]}"; do [ -f "$f" ] && built+=("$f"); done
-built+=("${explorer_built[@]}")
+built+=("${companion_built[@]}")
 if [ ${#built[@]} -eq 0 ]; then
     echo "The build didn't produce any packages." >&2
     exit 1

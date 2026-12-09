@@ -6,7 +6,6 @@ members = [
     "crates/lapin-ux-shell",
     "crates/lapin-ux-notifyd",
     "crates/lapin-ux-session",
-    "crates/lapin-ux-taskmgr",
     "crates/lapin-ux-control",
     "crates/lapin-ux-update",
     "crates/lapin-ux-welcome",
