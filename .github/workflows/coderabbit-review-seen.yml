@@ -20,4 +20,5 @@ jobs:
       - name: Note the pull request
         env:
           PR_NUMBER: ${{ github.event.pull_request.number }}
-        run: echo "CodeRabbit reviewed pull request #${PR_NUMBER}"
+        run: |
+          echo "CodeRabbit reviewed pull request #${PR_NUMBER}"

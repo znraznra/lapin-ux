@@ -11,7 +11,7 @@
   <img alt="Status: preview" src="https://img.shields.io/badge/status-preview-orange">
   <img alt="Built with Rust" src="https://img.shields.io/badge/built%20with-Rust-b7410e">
   <img alt="Platform: Arch Linux" src="https://img.shields.io/badge/platform-Arch%20Linux-1793d1">
-  <a href="https://coderabbit.ai"><img alt="Reviewed by CodeRabbit: number of reviews" src="https://img.shields.io/endpoint?url=https%3A%2F%2Fraw.githubusercontent.com%2Fznraznra%2Flapin-ux%2Fbadges%2Fcoderabbit.json"></a>
+  <a href="https://raw.githubusercontent.com/znraznra/lapin-ux/badges/coderabbit.json"><img alt="Reviewed by CodeRabbit. The count is in the linked coderabbit.json file" src="https://img.shields.io/endpoint?url=https%3A%2F%2Fraw.githubusercontent.com%2Fznraznra%2Flapin-ux%2Fbadges%2Fcoderabbit.json"></a>
 </p>
 
 <p align="center">
