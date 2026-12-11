@@ -63,6 +63,7 @@ The days Lapin UX was actually worked on, taken from the commit history of `main
 | Mon 7 Dec | Lapin Media Player (#222) moved out of this repository into its own, [znraznra/lapin-media-player](https://github.com/znraznra/lapin-media-player). Lapin UX only offers it as an optional download and no longer builds or installs it. | None |
 | Mon 7 Dec | Lapin Terminal (#225) lives in its own repository, [znraznra/lapin-terminal](https://github.com/znraznra/lapin-terminal), and was never built into Lapin UX. Lapin UX only points to it as an optional download. | None |
 | Tue 8 Dec | Lapin Explorer (#71) moved into its own repository, [znraznra/lapin-explorer](https://github.com/znraznra/lapin-explorer), with its patches. `install.sh` clones it at the pinned commit, builds it and installs it with Lapin UX in one step. The repository has to be public before this lands (Refs #71). | None |
+| Fri 11 Dec | Lapin Media Player is now called [Leapy](https://github.com/znraznra/leapy). `install.sh` now installs it with Lapin UX, without its list of default apps, and the uninstaller removes it. Running `install.sh` again no longer stops on an already built Explorer. | Retest |
 
 ## Phase dates
 

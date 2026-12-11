@@ -110,10 +110,13 @@ git -C "$explorer_dir" checkout -q -f --detach "$explorer_commit" || {
     echo "Lapin Explorer has no commit $explorer_commit." >&2
     exit 1
 }
-(cd "$explorer_dir" && makepkg -s --noconfirm --needed) || {
+# makepkg exits with 13 when this commit's package is already built.
+rc=0
+(cd "$explorer_dir" && makepkg -s --noconfirm --needed) || rc=$?
+if [ "$rc" -ne 0 ] && [ "$rc" -ne 13 ]; then
     echo "Couldn't build Lapin Explorer. Nothing was installed." >&2
     exit 1
-}
+fi
 mapfile -t explorer_pkgs < <(cd "$explorer_dir" && makepkg --packagelist)
 explorer_built=()
 for f in "${explorer_pkgs[@]}"; do
@@ -122,6 +125,54 @@ done
 if [ ${#explorer_built[@]} -eq 0 ]; then
     echo "Lapin Explorer's build didn't produce a package." >&2
     exit 1
+fi
+
+# Leapy, the media player, comes from its own repository at the commit pinned
+# here. Its package is still called lapin-media-player. A copy that is already
+# installed and at least as new is left as it is.
+leapy_repo=https://github.com/znraznra/leapy.git
+leapy_commit=0a7586a1307b3af1505f1a0bd1bfcf45aa66428b
+leapy_dir="${XDG_CACHE_HOME:-$HOME/.cache}/lapin-ux/leapy"
+if [ ! -d "$leapy_dir/.git" ]; then
+    git clone -q "$leapy_repo" "$leapy_dir" || {
+        echo "Couldn't download Leapy from $leapy_repo." >&2
+        exit 1
+    }
+fi
+git -C "$leapy_dir" fetch -q origin || {
+    echo "Couldn't update Leapy from $leapy_repo." >&2
+    exit 1
+}
+git -C "$leapy_dir" checkout -q -f --detach "$leapy_commit" || {
+    echo "Leapy has no commit $leapy_commit." >&2
+    exit 1
+}
+leapy_ver="$(sed -n 's/^version *= *"\(.*\)"/\1/p' "$leapy_dir/Cargo.toml" | head -1)"
+leapy_ver+=".r$(git -C "$leapy_dir" rev-list --count HEAD).g$(git -C "$leapy_dir" rev-parse --short=7 HEAD)"
+leapy_have=$(pacman -Q lapin-media-player 2>/dev/null | cut -d' ' -f2) || leapy_have=
+leapy_built=()
+if [ -z "$leapy_have" ] || [ "$(vercmp "$leapy_have" "$leapy_ver")" -lt 0 ]; then
+    # Leapy's package makes it the default audio and video app for every
+    # desktop. Lapin UX never changes other desktops, so leave that file out.
+    sed -i '/^backup=.*mimeapps\.list/d; /install .*data\/mimeapps\.list/d' "$leapy_dir/packaging/arch/PKGBUILD"
+    if grep -qE '^[^#]*data/mimeapps\.list' "$leapy_dir/packaging/arch/PKGBUILD"; then
+        echo "Couldn't leave Leapy's default-app list out of its package." >&2
+        exit 1
+    fi
+    rc=0
+    (cd "$leapy_dir/packaging/arch" && makepkg -s --noconfirm --needed --nocheck) || rc=$?
+    if [ "$rc" -ne 0 ] && [ "$rc" -ne 13 ]; then
+        echo "Couldn't build Leapy. Nothing was installed." >&2
+        exit 1
+    fi
+    mapfile -t leapy_pkgs < <(cd "$leapy_dir/packaging/arch" && makepkg --packagelist)
+    for f in "${leapy_pkgs[@]}"; do
+        [ -f "$f" ] && leapy_built+=("$f")
+    done
+    if [ ${#leapy_built[@]} -eq 0 ]; then
+        echo "Leapy's build didn't produce a package." >&2
+        exit 1
+    fi
 fi
 
 # Build (pulling in build dependencies), then install in one pacman step.
@@ -147,7 +198,7 @@ fi
 restore_pkgver
 built=()
 for f in "${want[@]}"; do [ -f "$f" ] && built+=("$f"); done
-built+=("${explorer_built[@]}")
+built+=("${explorer_built[@]}" "${leapy_built[@]}")
 if [ ${#built[@]} -eq 0 ]; then
     echo "The build didn't produce any packages." >&2
     exit 1
