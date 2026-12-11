@@ -752,11 +752,17 @@ full_uninstall() {
             exit 1
         fi
     fi
-    local -a left=()
-    for p in "${pkgs[@]}"; do installed "$p" && left+=("$p"); done
+    # A Leapy you installed yourself owns the system's list of default apps,
+    # which you may have changed: without -n pacman keeps it as a .pacsave.
+    local -a left=() keep=()
+    for p in "${pkgs[@]}"; do
+        installed "$p" || continue
+        if [ "$p" = lapin-media-player ]; then keep+=("$p"); else left+=("$p"); fi
+    done
     local before after new
     before=$(pacman -Qdtq 2>/dev/null | sort)
     [ ${#left[@]} -gt 0 ] && run sudo pacman -Rn "${left[@]}"
+    [ ${#keep[@]} -gt 0 ] && run sudo pacman -R "${keep[@]}"
     # COSMIC services only Lapin UX needed. Other things it pulled in
     # (NetworkManager, Bluetooth, PipeWire…) are left: your system may rely on them.
 
