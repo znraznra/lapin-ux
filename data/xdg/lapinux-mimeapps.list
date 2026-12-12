@@ -1,0 +1,18 @@
+# Read only when XDG_CURRENT_DESKTOP contains LapinUX (desktop-specific
+# mimeapps list). Other desktops never see it, and a choice made in
+# ~/.config/mimeapps.list always wins over it. Whisker comes from its own
+# repository (install.sh); if it isn't installed, the next default is used.
+[Default Applications]
+text/plain=dev.lapinux.Whisker.desktop
+text/markdown=dev.lapinux.Whisker.desktop
+text/x-log=dev.lapinux.Whisker.desktop
+text/x-csrc=dev.lapinux.Whisker.desktop
+text/x-chdr=dev.lapinux.Whisker.desktop
+text/x-c++src=dev.lapinux.Whisker.desktop
+text/x-python=dev.lapinux.Whisker.desktop
+text/x-shellscript=dev.lapinux.Whisker.desktop
+application/x-shellscript=dev.lapinux.Whisker.desktop
+application/json=dev.lapinux.Whisker.desktop
+application/toml=dev.lapinux.Whisker.desktop
+application/yaml=dev.lapinux.Whisker.desktop
+text/csv=dev.lapinux.Whisker.desktop
