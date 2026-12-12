@@ -347,6 +347,10 @@ package_lapin-ux-desktop-git() {
     install -Dm644 -t "$pkgdir/usr/share/applications" data/apps/*.desktop
     # Whisker as the default text editor, in the Lapin session only (desktop-specific list).
     install -Dm644 data/xdg/lapinux-mimeapps.list "$pkgdir/etc/xdg/lapinux-mimeapps.list"
+    # COSMIC's resolver (Explorer) lowercases all of XDG_CURRENT_DESKTOP
+    # ("LapinUX:COSMIC") into one name instead of splitting it, so it reads this
+    # name. Still only the Lapin session matches it, and the user's own list wins.
+    ln -s lapinux-mimeapps.list "$pkgdir/etc/xdg/lapinux:cosmic-mimeapps.list"
 
     # System sounds: Borealis by Ivica Ico Bukvic (Artistic; see its COPYING).
     mkdir -p "$pkgdir/usr/share/sounds"
