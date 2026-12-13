@@ -1,9 +1,14 @@
 # Maintainer: CHANGE ME <you@example.com>
 #
-# Builds and installs everything Lapin UX needs in one go:
+# Install Lapin UX with ./install.sh from the repository root. It builds this
+# PKGBUILD and also the apps that live in their own repositories (Explorer,
+# Leapy and Whisker), and installs them all in one pacman step.
 #
-#   ./install.sh                      (from the repository root), or
 #   cd packaging/arch && makepkg -si
+#
+# builds only the packages below. Without those apps, Lapin's default-app list
+# names Whisker for text files but no Whisker is installed, so the next default
+# is used.
 #
 # makepkg -s installs every dependency below from the Arch repositories
 # automatically; the font and both icon sets ship inside this repository,
