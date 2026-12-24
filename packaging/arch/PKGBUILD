@@ -1,9 +1,14 @@
 # Maintainer: CHANGE ME <you@example.com>
 #
-# Builds and installs everything Lapin UX needs in one go:
+# Install Lapin UX with ./install.sh from the repository root. It builds this
+# PKGBUILD and also the apps that live in their own repositories (Explorer,
+# Task Manager, Leapy and Whisker), and installs them all in one pacman step.
 #
-#   ./install.sh                      (from the repository root), or
 #   cd packaging/arch && makepkg -si
+#
+# builds only the packages below. Without those apps, Lapin's default-app list
+# names Whisker for text files but no Whisker is installed, so the next default
+# is used.
 #
 # makepkg -s installs every dependency below from the Arch repositories
 # automatically; the font and both icon sets ship inside this repository,
@@ -349,6 +354,12 @@ package_lapin-ux-desktop-git() {
     install -Dm755 tools/lapin-ux-howdy             "$pkgdir/usr/bin/lapin-ux-howdy"
     install -Dm644 data/polkit/dev.lapinux.howdy.policy "$pkgdir/usr/share/polkit-1/actions/dev.lapinux.howdy.policy"
     install -Dm644 -t "$pkgdir/usr/share/applications" data/apps/*.desktop
+    # Whisker as the default text editor, in the Lapin session only (desktop-specific list).
+    install -Dm644 data/xdg/lapinux-mimeapps.list "$pkgdir/etc/xdg/lapinux-mimeapps.list"
+    # COSMIC's resolver (Explorer) lowercases all of XDG_CURRENT_DESKTOP
+    # ("LapinUX:COSMIC") into one name instead of splitting it, so it reads this
+    # name. Still only the Lapin session matches it, and the user's own list wins.
+    ln -s lapinux-mimeapps.list "$pkgdir/etc/xdg/lapinux:cosmic-mimeapps.list"
 
     # System sounds: Borealis by Ivica Ico Bukvic (Artistic; see its COPYING).
     mkdir -p "$pkgdir/usr/share/sounds"

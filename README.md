@@ -11,6 +11,7 @@
   <img alt="Status: preview" src="https://img.shields.io/badge/status-preview-orange">
   <img alt="Built with Rust" src="https://img.shields.io/badge/built%20with-Rust-b7410e">
   <img alt="Platform: Arch Linux" src="https://img.shields.io/badge/platform-Arch%20Linux-1793d1">
+  <a href="https://raw.githubusercontent.com/znraznra/lapin-ux/badges/coderabbit.json"><img alt="Reviewed by CodeRabbit. The count is in the linked coderabbit.json file" src="https://img.shields.io/endpoint?url=https%3A%2F%2Fraw.githubusercontent.com%2Fznraznra%2Flapin-ux%2Fbadges%2Fcoderabbit.json"></a>
 </p>
 
 <p align="center">
@@ -33,7 +34,8 @@ Lapin UX is built so there is nothing to learn: the taskbar, Start menu with sea
 - **How things behave.** Click to open or minimise, right-click for recent files, drag to snap, Alt+Tab with live thumbnails.
 - **Keys you already know.** Alt+Tab, Alt+F4, Ctrl+Shift+Esc, Ctrl+Alt+Del and the Super key shortcuts.
 - **No setup chores.** One installer, everyday tasks in Settings instead of config files.
-- **Music and video.** An optional Media Player is available at https://github.com/znraznra/lapin-media-player. Lapin UX does not install it.
+- **Music and video.** [Leapy](https://github.com/znraznra/leapy), the media player, is installed with Lapin UX. Your default apps stay as they are.
+- **Text and code.** [Whisker](https://github.com/znraznra/whisker), the text editor, is installed with Lapin UX and opens text files inside the Lapin session. Other desktops keep their own editor.
 - **Terminal.** An optional Terminal is available at https://github.com/znraznra/lapin-terminal. Lapin UX does not install it.
 - **Safe to try.** It lives next to your other desktops and puts everything back when you remove it.
 
