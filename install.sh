@@ -180,7 +180,7 @@ fi
 # own /etc/xdg/lapinux-mimeapps.list does that inside the Lapin session only.
 # A copy that is already installed and at least as new is left as it is.
 whisker_repo=https://github.com/znraznra/whisker.git
-whisker_commit=0433abe1d1d52a7d1d865f3af6e33cf2de88aadc
+whisker_commit=a175607af156729b023c66361c5c8a78119cd874
 whisker_dir="${XDG_CACHE_HOME:-$HOME/.cache}/lapin-ux/whisker"
 if [ ! -d "$whisker_dir/.git" ]; then
     git clone -q "$whisker_repo" "$whisker_dir" || {
