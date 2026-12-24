@@ -1,0 +1,72 @@
+name: CodeRabbit badge
+
+# Counts every review CodeRabbit has left in this repository and publishes the
+# total as a Shields endpoint file on the `badges` branch. The README badge reads
+# that file. GitHub runs workflow_run and schedule triggers only from the default
+# branch, so the automatic updates start after this file is merged.
+
+on:
+  workflow_run:
+    workflows: ["CodeRabbit review seen"]
+    types: [completed]
+  schedule:
+    - cron: "17 3 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: read
+
+concurrency:
+  group: coderabbit-badge
+  cancel-in-progress: false
+
+jobs:
+  badge:
+    if: github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO: ${{ github.repository }}
+    steps:
+      - name: Count CodeRabbit reviews
+        run: |
+          set -euo pipefail
+          # Capture the pull request list first, so a failed API call fails the step
+          # instead of silently producing a count of zero.
+          prs=$(gh api --paginate "repos/${REPO}/pulls?state=all&per_page=100" --jq '.[].number')
+          total=0
+          for pr in $prs; do
+            # --paginate prints one number per page, so the pages are summed below.
+            count=$(gh api --paginate "repos/${REPO}/pulls/${pr}/reviews?per_page=100" \
+              --jq '[.[] | select(.user.login == "coderabbitai[bot]")] | length')
+            total=$(printf '%s\n%s\n' "$total" "$count" | awk '{ sum += $1 } END { print sum + 0 }')
+          done
+          echo "TOTAL=${total}" >> "$GITHUB_ENV"
+          echo "CodeRabbit reviews so far: ${total}"
+
+      - name: Update the badges branch
+        run: |
+          set -euo pipefail
+          work="${RUNNER_TEMP}/badges"
+          rm -rf "$work"
+          mkdir -p "$work"
+          cd "$work"
+          git init --quiet
+          git remote add origin "https://x-access-token:${GH_TOKEN}@github.com/${REPO}.git"
+          if git fetch --quiet --depth=1 origin badges 2>/dev/null; then
+            git checkout --quiet -B badges FETCH_HEAD
+          else
+            git checkout --quiet --orphan badges
+          fi
+          printf '%s\n' "{\"schemaVersion\":1,\"label\":\"reviewed by CodeRabbit\",\"message\":\"${TOTAL}\",\"color\":\"FF570A\",\"labelColor\":\"171717\"}" > coderabbit.json
+          git add coderabbit.json
+          if git diff --cached --quiet; then
+            echo "Badge unchanged (${TOTAL}), nothing to push."
+          else
+            git -c user.name="github-actions[bot]" \
+                -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+                commit --quiet -m "Update CodeRabbit review count to ${TOTAL}"
+            git push --quiet origin badges
+            echo "Pushed badge count ${TOTAL}."
+          fi
