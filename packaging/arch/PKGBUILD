@@ -5,6 +5,10 @@
 #   ./install.sh                      (from the repository root), or
 #   cd packaging/arch && makepkg -si
 #
+# Only install.sh also builds and installs the apps that live in their own
+# repositories: Explorer, Leapy and Glance (photos). With makepkg -si alone,
+# build those from their repositories too.
+#
 # makepkg -s installs every dependency below from the Arch repositories
 # automatically; the font and both icon sets ship inside this repository,
 # and Lapin UX's compositor build (lapin-ux-comp) is built alongside.
