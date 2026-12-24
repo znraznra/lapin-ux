@@ -1,14 +1,19 @@
-# Lapin UX technical reference: Explorer and file dialogs
+# Lapin UX technical reference: Forage (the file explorer) and file dialogs
 
 [Back to the technical reference](../TECHNICAL.md)
 
-**Explorer** (`lapin-explorer`, #71): COSMIC Files at the pinned commit with the
-patches in the separate [`lapin-explorer`](https://github.com/znraznra/lapin-explorer)
-repository (`patches/explorer/`, after `patches/dialog/`). `install.sh` clones
-it at the commit pinned in `packaging/arch/PKGBUILD` (`_explorer_commit`), builds
-the package there and installs it with the rest of Lapin UX. It is installed in
-place of `cosmic-files` (it provides and conflicts with it, and with the
-optional `lapin-ux-cosmic-files`), so it stays the default file manager. Every
+**Forage** (package `forage`, #71), the file explorer: COSMIC Files at the
+pinned commit with the patches in the separate
+[`forage`](https://github.com/znraznra/forage) repository (`patches/explorer/`,
+after `patches/dialog/`). It was called Explorer (package and repository
+`lapin-explorer`) until 24 Dec 2026; the old repository address redirects to
+the new one, and this page still says Explorer for it in places. `install.sh`
+clones it at the commit pinned in `packaging/arch/PKGBUILD` (`_forage_commit`),
+builds the package there and installs it with the rest of Lapin UX. It is
+installed in place of `cosmic-files` (it provides and conflicts with it, and
+with the optional `lapin-ux-cosmic-files`), so it stays the default file
+manager. It also replaces and conflicts with `lapin-explorer`, so an existing
+install moves over in the same pacman step. Every
 Lapin look is gated on `config::lapin_session()`; in COSMIC's own session it is
 stock. First piece: a command bar (New folder, Cut, Copy, Paste, Rename, Delete,
 view toggle). The sidebar starts with Home (the Home page, the only Home in
@@ -158,7 +163,8 @@ a /22, 64 at a time, 300 ms each) whether it accepts SMB connections on port
 or Avahi. A found server opens as `smb://address/` and asks for the sign-in
 when its shares are listed. Only in the Lapin session; COSMIC's own session
 shows the stock page.
-The uninstaller lists the `lapin-explorer` package in `LAPIN_PKGS` and `STOCK`.
+The uninstaller lists the `forage` package, and the old `lapin-explorer` name
+for installs from before the rename, in `LAPIN_PKGS` and `STOCK`.
 
 **File dialogs** (`lapin-ux-portal`, COSMIC's portal built with a COSMIC Files patch)
 - The dialog's sidebar follows the Explorer's (#76): Home, Gallery (the Pictures
@@ -254,21 +260,25 @@ Only the page scrolls: the tab bar and OK, Cancel and Apply stay in place,
 because the Lapin arm of `view_window` returns early without the outer
 scrollable that wraps every other window. COSMIC's own session keeps its
 resizable window (`config::lapin_session()`). Patch:
-`patches/explorer/0034` (lapin-explorer).
+`patches/explorer/0034` (forage).
 
 ## Name and About (#173)
 
-In a Lapin session the app is called **Explorer** everywhere: the window title
+In a Lapin session the app is called **Forage** everywhere: the window title
 in `update_title`, and Start, search, the taskbar, Alt+Tab and Task Manager
 through `lapin_names()` in `crates/lapin-ux-shell/src/catalog.rs` (the shared
 `.desktop` file keeps "COSMIC Files", so COSMIC's own session is untouched).
-The menu item reads "About Lapin Explorer" and the About page names Lapin
-Explorer, its version (from `/usr/share/lapin-ux/version`), the Lapin UX and
-support links, and credits COSMIC Files by System76 (GPL-3.0-only). No
-developer contact is listed because the About widget turns those into mail
-links. The Explorer app icon is not part of this change. Patch
-`patches/explorer/0034-*` (lapin-explorer); outside a Lapin session both strings and the
-About page are stock.
+Search still finds it by "explorer" and "file explorer"
+(`desktops::lapin_keywords`), and the Super+X menu and Control Panel keep
+their "File Explorer" entry. The menu item reads "About Forage" and the About
+page names Forage, its own version (`FORAGE_VERSION`, set by its PKGBUILD),
+the Forage, Lapin UX and support links, and credits COSMIC Files by System76
+(GPL-3.0-only). No developer contact is listed because the About widget turns
+those into mail links. The app icon is not part of this change. Patches
+`patches/explorer/0034-*` and `0044-*` (forage); outside a Lapin session both
+strings and the About page are stock. Lapin's own settings keep the name
+`dev.lapinux.Explorer`, so mapped drives, columns and Home's layout carry over
+from before the rename.
 
 ## Your folder and Home (#216)
 
@@ -278,7 +288,7 @@ name when no full name is set (`config::lapin_user_label()`). It is used in the
 sidebar tree, the address bar and tab titles (`folder_name`), the Open and Save
 dialog sidebar, the quick-access tiles and the favourite's `display_name`.
 Outside a Lapin session the folder stays "Home" as in stock COSMIC. Patch
-`patches/explorer/0042-*` (lapin-explorer).
+`patches/explorer/0042-*` (forage).
 
 ## Details view columns on one line (#212)
 
@@ -287,5 +297,5 @@ single-line, clipped to their column, and end in "…" when the text is wider th
 the column (the heading keeps room for its sort arrow). The header row keeps its
 fixed height, so narrowing a column to its minimum never wraps a heading over
 the rows. Text widths are an estimate (`lapin_ellipsize`, shared with Home), so
-each cell also clips as a safety net. Patch `patches/explorer/0041-*` (lapin-explorer);
+each cell also clips as a safety net. Patch `patches/explorer/0041-*` (forage);
 outside a Lapin session the columns are stock.

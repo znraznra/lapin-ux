@@ -84,46 +84,49 @@ restore_pkgver() {
 }
 restore_pkgver
 trap restore_pkgver EXIT
-# Explorer (lapin-explorer) is built from its own repository at the commit
+# Forage, the file explorer, is built from its own repository at the commit
 # pinned in packaging/arch/PKGBUILD. It is built before Lapin UX so that a
-# failure here stops the install before anything is changed.
-explorer_repo=https://github.com/znraznra/lapin-explorer.git
-explorer_dir="${XDG_CACHE_HOME:-$HOME/.cache}/lapin-ux/lapin-explorer"
-explorer_commit=$(sed -n 's/^_explorer_commit=//p' packaging/arch/PKGBUILD | head -1)
-if [ -z "$explorer_commit" ]; then
-    echo "packaging/arch/PKGBUILD has no _explorer_commit pin." >&2
+# failure here stops the install before anything is changed. Its package
+# replaces lapin-explorer, its name before it became Forage.
+forage_repo=https://github.com/znraznra/forage.git
+forage_dir="${XDG_CACHE_HOME:-$HOME/.cache}/lapin-ux/forage"
+forage_commit=$(sed -n 's/^_forage_commit=//p' packaging/arch/PKGBUILD | head -1)
+if [ -z "$forage_commit" ]; then
+    echo "packaging/arch/PKGBUILD has no _forage_commit pin." >&2
     exit 1
 fi
-mkdir -p "$(dirname "$explorer_dir")"
-if [ ! -d "$explorer_dir/.git" ]; then
-    git clone -q "$explorer_repo" "$explorer_dir" || {
-        echo "Couldn't download Lapin Explorer from $explorer_repo." >&2
+mkdir -p "$(dirname "$forage_dir")"
+# The old lapin-explorer download is Lapin UX's own cache; Forage's replaces it.
+rm -rf "${XDG_CACHE_HOME:-$HOME/.cache}/lapin-ux/lapin-explorer"
+if [ ! -d "$forage_dir/.git" ]; then
+    git clone -q "$forage_repo" "$forage_dir" || {
+        echo "Couldn't download Forage from $forage_repo." >&2
         exit 1
     }
 fi
-git -C "$explorer_dir" fetch -q origin || {
-    echo "Couldn't update Lapin Explorer from $explorer_repo." >&2
+git -C "$forage_dir" fetch -q origin || {
+    echo "Couldn't update Forage from $forage_repo." >&2
     exit 1
 }
 # -f drops the pkgver line makepkg rewrote last time; build output stays.
-git -C "$explorer_dir" checkout -q -f --detach "$explorer_commit" || {
-    echo "Lapin Explorer has no commit $explorer_commit." >&2
+git -C "$forage_dir" checkout -q -f --detach "$forage_commit" || {
+    echo "Forage has no commit $forage_commit." >&2
     exit 1
 }
 # makepkg exits with 13 when this commit's package is already built.
 rc=0
-(cd "$explorer_dir" && makepkg -s --noconfirm --needed) || rc=$?
+(cd "$forage_dir" && makepkg -s --noconfirm --needed) || rc=$?
 if [ "$rc" -ne 0 ] && [ "$rc" -ne 13 ]; then
-    echo "Couldn't build Lapin Explorer. Nothing was installed." >&2
+    echo "Couldn't build Forage. Nothing was installed." >&2
     exit 1
 fi
-mapfile -t explorer_pkgs < <(cd "$explorer_dir" && makepkg --packagelist)
-explorer_built=()
-for f in "${explorer_pkgs[@]}"; do
-    [ -f "$f" ] && explorer_built+=("$f")
+mapfile -t forage_pkgs < <(cd "$forage_dir" && makepkg --packagelist)
+forage_built=()
+for f in "${forage_pkgs[@]}"; do
+    [ -f "$f" ] && forage_built+=("$f")
 done
-if [ ${#explorer_built[@]} -eq 0 ]; then
-    echo "Lapin Explorer's build didn't produce a package." >&2
+if [ ${#forage_built[@]} -eq 0 ]; then
+    echo "Forage's build didn't produce a package." >&2
     exit 1
 fi
 
@@ -240,7 +243,7 @@ fi
 restore_pkgver
 built=()
 for f in "${want[@]}"; do [ -f "$f" ] && built+=("$f"); done
-built+=("${explorer_built[@]}" "${leapy_built[@]}" "${whisker_built[@]}")
+built+=("${forage_built[@]}" "${leapy_built[@]}" "${whisker_built[@]}")
 if [ ${#built[@]} -eq 0 ]; then
     echo "The build didn't produce any packages." >&2
     exit 1

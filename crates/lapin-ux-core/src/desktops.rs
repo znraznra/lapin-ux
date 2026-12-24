@@ -202,8 +202,17 @@ pub fn autostart_in_session(e: &Entry, desktop_name: &str) -> bool {
 pub fn lapin_name(id: &str) -> Option<&'static str> {
     match id {
         "com.system76.CosmicSettings" => Some("Settings"),
-        "com.system76.CosmicFiles" => Some("Explorer"),
+        "com.system76.CosmicFiles" => Some("Forage"),
         _ => None,
+    }
+}
+
+/// Extra search words for an app Lapin UX renames, so the usual words still
+/// find it: typing "explorer" or "file explorer" finds Forage.
+pub fn lapin_keywords(id: &str) -> &'static [&'static str] {
+    match id {
+        "com.system76.CosmicFiles" => &["Explorer", "File Explorer"],
+        _ => &[],
     }
 }
 
@@ -250,9 +259,11 @@ mod tests {
 
     #[test]
     fn lapin_names_for_its_own_apps() {
-        assert_eq!(lapin_name("com.system76.CosmicFiles"), Some("Explorer"));
+        assert_eq!(lapin_name("com.system76.CosmicFiles"), Some("Forage"));
         assert_eq!(lapin_name("com.system76.CosmicSettings"), Some("Settings"));
         assert_eq!(lapin_name("org.gnome.Nautilus"), None);
+        assert!(lapin_keywords("com.system76.CosmicFiles").contains(&"Explorer"));
+        assert!(lapin_keywords("org.gnome.Nautilus").is_empty());
     }
 
     #[test]
