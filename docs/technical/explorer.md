@@ -3,7 +3,10 @@
 [Back to the technical reference](../TECHNICAL.md)
 
 **Explorer** (`lapin-explorer`, #71): COSMIC Files at the pinned commit with the
-patches in `packaging/lapin-ux-files/` (after the dialog patch), installed in
+patches in the separate [`lapin-explorer`](https://github.com/znraznra/lapin-explorer)
+repository (`patches/explorer/`, after `patches/dialog/`). `install.sh` clones
+it at the commit pinned in `packaging/arch/PKGBUILD` (`_explorer_commit`), builds
+the package there and installs it with the rest of Lapin UX. It is installed in
 place of `cosmic-files` (it provides and conflicts with it, and with the
 optional `lapin-ux-cosmic-files`), so it stays the default file manager. Every
 Lapin look is gated on `config::lapin_session()`; in COSMIC's own session it is
@@ -147,6 +150,14 @@ is always listed under This PC, on the page and in the left pane, connected or
 not; opening one that isn't connected connects it first (`LapinOpenMapped`),
 and a whole server (`smb://server`) is browsed instead. "…" > Disconnect
 network drive forgets the drive shown and disconnects it.
+Networks finds shares by itself (#153): besides what gvfs lists, the page adds
+mapped drives, shares that are already connected, and file servers on the local
+network. Servers are found by asking each address of the local subnet (at most
+a /22, 64 at a time, 300 ms each) whether it accepts SMB connections on port
+445 (`tab::lapin_scan_smb_hosts`), so it needs no NetBIOS (SMB1), WS-Discovery
+or Avahi. A found server opens as `smb://address/` and asks for the sign-in
+when its shares are listed. Only in the Lapin session; COSMIC's own session
+shows the stock page.
 The uninstaller lists the `lapin-explorer` package in `LAPIN_PKGS` and `STOCK`.
 
 **File dialogs** (`lapin-ux-portal`, COSMIC's portal built with a COSMIC Files patch)
@@ -191,7 +202,15 @@ column; the full path is the tooltip. Clicking the chevron or title of Quick
 access, Favorites or Recent folds or unfolds its content, the chevron turns, and
 the thin line stays. On Networks and Recycle Bin the pane follows the selected
 item too, and the same empty message shows only while nothing is selected, instead
-of a stale or blank pane (the same goes for any tab with nothing selected). This is Lapin-only
+of a stale or blank pane (the same goes for any tab with nothing selected).
+What the pane shows (#170, patch 0043): a drive adds File system and Address
+(the mount source, read from `/proc/self/mountinfo` by longest mount point) below
+its capacity; a deleted item in Recycle Bin shows Original location, Date deleted
+and Size (or the item count for a folder); a server or share under Networks, and
+a share picked on This PC that has no local path, shows its Address. Several
+picked items say "N items selected" with the total size, deleted files included.
+Navigating clears the old details, and nothing picked no longer falls back to the
+parent folder's details. This is Lapin-only
 (`config::lapin_session()`); COSMIC's own session is stock.
 
 **Narrow windows** (#151): the file list keeps at least 420 px. Below that
@@ -235,7 +254,7 @@ Only the page scrolls: the tab bar and OK, Cancel and Apply stay in place,
 because the Lapin arm of `view_window` returns early without the outer
 scrollable that wraps every other window. COSMIC's own session keeps its
 resizable window (`config::lapin_session()`). Patch:
-`packaging/lapin-ux-files/0034`.
+`patches/explorer/0034` (lapin-explorer).
 
 ## Name and About (#173)
 
@@ -248,7 +267,7 @@ Explorer, its version (from `/usr/share/lapin-ux/version`), the Lapin UX and
 support links, and credits COSMIC Files by System76 (GPL-3.0-only). No
 developer contact is listed because the About widget turns those into mail
 links. The Explorer app icon is not part of this change. Patch
-`packaging/lapin-ux-files/0034-*`; outside a Lapin session both strings and the
+`patches/explorer/0034-*` (lapin-explorer); outside a Lapin session both strings and the
 About page are stock.
 
 ## Your folder and Home (#216)
@@ -259,7 +278,7 @@ name when no full name is set (`config::lapin_user_label()`). It is used in the
 sidebar tree, the address bar and tab titles (`folder_name`), the Open and Save
 dialog sidebar, the quick-access tiles and the favourite's `display_name`.
 Outside a Lapin session the folder stays "Home" as in stock COSMIC. Patch
-`packaging/lapin-ux-files/0042-*`.
+`patches/explorer/0042-*` (lapin-explorer).
 
 ## Details view columns on one line (#212)
 
@@ -268,5 +287,5 @@ single-line, clipped to their column, and end in "…" when the text is wider th
 the column (the heading keeps room for its sort arrow). The header row keeps its
 fixed height, so narrowing a column to its minimum never wraps a heading over
 the rows. Text widths are an estimate (`lapin_ellipsize`, shared with Home), so
-each cell also clips as a safety net. Patch `packaging/lapin-ux-files/0041-*`;
+each cell also clips as a safety net. Patch `patches/explorer/0041-*` (lapin-explorer);
 outside a Lapin session the columns are stock.

@@ -20,10 +20,10 @@ Lapin UX is its own shell on top of cosmic-comp. Compositor changes stay in smal
 | lapin-ux-osk (cosmic-osk 6b146a2) | 1 | Touch keyboard look |
 | lapin-ux-osd (cosmic-osd 4f96e98) | 1 | Volume/brightness pop-ups, admin prompt (own code in `src/lapin.rs`) |
 | lapin-ux-settings (cosmic-settings f1d00fc) | 0001-0013 | Settings app (code in `cosmic-settings/src/lapin/`) |
-| lapin-ux-portal (xdg-desktop-portal-cosmic f448ddf + cosmic-files 3cc4b80) | patch | Open/Save dialog with a tidy footer |
+| lapin-ux-portal (xdg-desktop-portal-cosmic f448ddf + cosmic-files 3cc4b80) | patch | Open/Save dialog with a tidy footer (cosmic-files patches live in [lapin-explorer](https://github.com/znraznra/lapin-explorer)) |
 | libcosmic 430f3d4 | 0001-0008 | Title bars, opt-in card lists, row icons, round slider thumbs, 4 px buttons |
 
-Pinned libcosmic for COSMIC apps is 430f3d4 (comp uses d922ac3). A single split PKGBUILD (`packaging/arch`) builds lapin-ux-desktop-git, -comp, -greeter, -osk, -osd, -settings, -portal; `pkgver()` comes from git. Patches live in `packaging/lapin-ux-*/`.
+Pinned libcosmic for COSMIC apps is 430f3d4 (comp uses d922ac3). A single split PKGBUILD (`packaging/arch`) builds lapin-ux-desktop-git, -comp, -greeter, -osk, -osd, -settings, -portal; `pkgver()` comes from git. Patches live in `packaging/lapin-ux-*/`, except the cosmic-files ones, which live in the lapin-explorer repository (see below).
 
 ## Reused COSMIC services
 settings-daemon, bg, idle, and COSMIC Files (until File Explorer exists).
