@@ -3052,6 +3052,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "lapin-ux-snip-editor"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "chrono",
+ "dirs",
+ "image",
+ "lapin-ux-core",
+ "lapin-ux-ui",
+ "libcosmic",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+]
+
 name = "lapin-ux-ui"
 version = "0.1.0"
 dependencies = [
