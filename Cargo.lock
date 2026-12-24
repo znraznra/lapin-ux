@@ -3067,6 +3067,7 @@ dependencies = [
  "tracing-subscriber",
 ]
 
+[[package]]
 name = "lapin-ux-ui"
 version = "0.1.0"
 dependencies = [
