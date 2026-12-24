@@ -90,7 +90,7 @@ trap restore_pkgver EXIT
 # replaces lapin-explorer, its name before it became Forage.
 forage_repo=https://github.com/znraznra/forage.git
 forage_dir="${XDG_CACHE_HOME:-$HOME/.cache}/lapin-ux/forage"
-forage_commit=$(sed -n 's/^_forage_commit=//p' packaging/arch/PKGBUILD | head -1)
+forage_commit=$(sed -n 's/^_forage_commit=//p' PKGBUILD | head -1)
 if [ -z "$forage_commit" ]; then
     echo "packaging/arch/PKGBUILD has no _forage_commit pin." >&2
     exit 1
