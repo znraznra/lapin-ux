@@ -222,7 +222,7 @@ fi
 # viewer nowhere. A copy that is already installed and at least as new is left
 # as it is.
 glance_repo=https://github.com/znraznra/glance.git
-glance_commit=4c40d4c9d2efdac5ab0f6ee9e33c9d9f09c97fa7
+glance_commit=277814cf05a04e401bf59d4650c46310185b2000
 glance_dir="${XDG_CACHE_HOME:-$HOME/.cache}/lapin-ux/glance"
 if [ ! -d "$glance_dir/.git" ]; then
     git clone -q "$glance_repo" "$glance_dir" || {

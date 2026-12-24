@@ -37,7 +37,7 @@ a change to one area only touches that file.
 - [System parts](technical/system-parts.md): Pop-ups and admin prompt, title bars of COSMIC apps, snipping, system tools, lock screen and sign-in, typing, accessibility.
 - [Look and sound](technical/look-and-sound.md): Text rendering, sounds and pointers.
 - [Explorer and file dialogs](technical/explorer.md): The Explorer (`lapin-explorer`) and the Open/Save dialogs.
-- [Snip editor](technical/snip-editor.md): The snip editor (`lapin-ux-snip-editor`): pen, highlighter, crop, copy and save; opened from the snip notification.
+- [Snip editor](technical/snip-editor.md): The snip editor (`lapin-ux-snip-editor`): pen, highlighter, crop, copy and save; opened from the snip notification and Glance.
 - [Glance](technical/glance.md): The photo gallery and viewer (formerly Photos), built from its own repository and installed with Lapin UX.
 - [Leapy](technical/leapy.md): The media player, built from its own repository and installed with Lapin UX.
 - [Whisker](technical/whisker.md): The text and code editor, built from its own repository and installed with Lapin UX.

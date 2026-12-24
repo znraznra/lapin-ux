@@ -4,7 +4,7 @@ A small app to mark up a screenshot (#78): pen, highlighter, crop, undo and redo
 
 **Ways in**
 - After a snip, the notification has an **Edit** button (`snip.rs` in the shell). It opens the editor on the saved file. The button stays on the notification in the notification centre.
-- Photos had an **Edit** button that opened the editor. Photos is now Glance, in its own repository, and Glance's viewer has its own Edit tools, so Glance doesn't open the snip editor (yet).
+- Glance's viewer (formerly Photos) has a **Mark up** pen button for the picture on screen. Glance shows it only when the editor is installed, and not for pictures in its encrypted vault.
 - `lapin-ux-snip-editor <picture>` from a terminal or a launcher entry. Without a picture it says how to get one.
 - Not done: an Edit entry in Explorer's right-click menu. That is a patch in the Files fork, so it is its own piece of work.
 
