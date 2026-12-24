@@ -38,6 +38,7 @@ Familiar frame (sidebar, Find a setting in the title bar, Home), cards for every
 - **Update**: pacman, Flatpak, fwupd firmware; history; restart prompt; background check.
 - **Get Started**: Wi-Fi, light/dark, optional pointers.
 - **Leapy** (media player): installed with Lapin UX, from [its own repository](https://github.com/znraznra/leapy). It does not change your default apps.
+- **Glance** (photos, formerly Photos): offline gallery and viewer, installed with Lapin UX from [its own repository](https://github.com/znraznra/glance).
 - Snipping (Super+Shift+S): rectangle, window, full screen (no markup editor yet).
 - Clipboard history and emoji (Super+V, Super+.).
 

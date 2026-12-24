@@ -35,6 +35,7 @@ Lapin UX is built so there is nothing to learn: the taskbar, Start menu with sea
 - **Keys you already know.** Alt+Tab, Alt+F4, Ctrl+Shift+Esc, Ctrl+Alt+Del and the Super key shortcuts.
 - **No setup chores.** One installer, everyday tasks in Settings instead of config files.
 - **Music and video.** [Leapy](https://github.com/znraznra/leapy), the media player, is installed with Lapin UX. Your default apps stay as they are.
+- **Photos.** [Glance](https://github.com/znraznra/glance), an offline photo gallery and viewer, is installed with Lapin UX.
 - **Terminal.** An optional Terminal is available at https://github.com/znraznra/lapin-terminal. Lapin UX does not install it.
 - **Safe to try.** It lives next to your other desktops and puts everything back when you remove it.
 
