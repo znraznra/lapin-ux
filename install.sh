@@ -88,11 +88,12 @@ trap restore_pkgver EXIT
 # repositories. Each is built from the commit pinned in packaging/arch/PKGBUILD
 # (the _<name>_commit line) before Lapin UX, so a failure here stops the install
 # before anything is changed. build_companion <label> <repo> <cache dir name>
-# <pin variable> builds one and adds its package files to companion_built.
+# <pin variable> [<PKGBUILD folder in the repo>] builds one and adds its
+# package files to companion_built.
 companion_built=()
 build_companion() {
-    local label=$1 repo=$2 name=$3 var=$4 commit dir pkgs f
-    commit=$(sed -n "s/^${var}=//p" packaging/arch/PKGBUILD | head -1)
+    local label=$1 repo=$2 name=$3 var=$4 sub=${5:-.} commit dir pkgs f
+    commit=$(sed -n "s/^${var}=//p" PKGBUILD | head -1)
     if [ -z "$commit" ]; then
         echo "packaging/arch/PKGBUILD has no ${var} pin." >&2
         exit 1
@@ -116,12 +117,12 @@ build_companion() {
     }
     # makepkg exits with 13 when this commit's package is already built.
     local rc=0
-    (cd "$dir" && makepkg -s --noconfirm --needed) || rc=$?
+    (cd "$dir/$sub" && makepkg -s --noconfirm --needed) || rc=$?
     if [ "$rc" -ne 0 ] && [ "$rc" -ne 13 ]; then
         echo "Couldn't build $label. Nothing was installed." >&2
         exit 1
     fi
-    mapfile -t pkgs < <(cd "$dir" && makepkg --packagelist)
+    mapfile -t pkgs < <(cd "$dir/$sub" && makepkg --packagelist)
     local found=0
     for f in "${pkgs[@]}"; do
         if [ -f "$f" ]; then
@@ -135,7 +136,7 @@ build_companion() {
     fi
 }
 build_companion "Lapin Explorer" https://github.com/znraznra/lapin-explorer.git lapin-explorer _explorer_commit
-build_companion "Lapin Task Manager" https://github.com/znraznra/lapin-task-manager.git lapin-task-manager _taskmgr_commit
+build_companion "Lapin Task Manager" https://github.com/znraznra/lapin-task-manager.git lapin-task-manager _taskmgr_commit packaging/arch
 
 # Leapy, the media player, comes from its own repository at the commit pinned
 # here. Its package is still called lapin-media-player. A copy that is already

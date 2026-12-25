@@ -6,9 +6,12 @@
 #
 #   cd packaging/arch && makepkg -si
 #
-# builds only the packages below. Without those apps, Lapin's default-app list
-# names Whisker for text files but no Whisker is installed, so the next default
-# is used.
+# builds only the packages below. Without those apps, Ctrl+Shift+Esc and
+# Control Panel > Task Manager open nothing, and Lapin's default-app list names
+# Whisker for text files but no Whisker is installed, so the next default is
+# used. To add them by hand, build each one from its repository at the commit
+# pinned below (_explorer_commit, _taskmgr_commit) or in install.sh (Leapy,
+# Whisker) with makepkg -si.
 #
 # makepkg -s installs every dependency below from the Arch repositories
 # automatically; the font and both icon sets ship inside this repository,
