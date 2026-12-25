@@ -223,6 +223,16 @@ when a window closes; the app's next window opens there (kept on screen,
 centred on another output). Dialogs, maximized and snapped windows,
 windows coming back from minimize and positions apps ask for are left alone.
 
+**Windows follow their app's size limits** (`lapin-ux-comp` 0013): COSMIC
+marks floating windows as tiled so their corners can be clipped, and an app
+then can't resize its own window. In the Lapin session, when an app changes
+its window's minimum or maximum size and the floating window no longer fits
+those limits, the compositor resizes it to fit, keeping its top-left corner
+and keeping it inside the free part of the screen (a media player switching
+to its mini player is one example). Maximized, fullscreen, snapped windows
+and windows being resized by the user are left alone, and limits an app
+sets when its window first opens don't move it.
+
 **Task view and snapping**
 - Task view: windows of the current desktop as thumbnails, desktops below
   (hover to preview, click to switch, × to remove), New desktop, right-click a

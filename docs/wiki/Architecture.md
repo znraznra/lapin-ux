@@ -15,7 +15,7 @@ Lapin UX is its own shell on top of cosmic-comp. Compositor changes stay in smal
 ## Forks (patches against pinned COSMIC epoch-1.11.0 commits)
 | Package | Upstream pin | What the patches do |
 |---|---|---|
-| lapin-ux-comp (cosmic-comp 8cb1802) | 5 patches | `lapin_shell` protocol v1-v3 (snap, attention, peek, night light, gestures, open animation, Alt reporting), title bars, night light on the KMS path |
+| lapin-ux-comp (cosmic-comp 8cb1802) | 0001-0013 | `lapin_shell` protocol v1-v3 (snap, attention, peek, night light, gestures, open animation, Alt reporting), title bars, night light on the KMS path, windows reopening where they were, windows following their app's size limits |
 | lapin-ux-greeter (cosmic-greeter 80e8a10) | 0001-0007 | Lock and sign-in faces, session gear, `/etc/pam.d/cosmic-greeter` |
 | lapin-ux-osk (cosmic-osk 6b146a2) | 1 | Touch keyboard look |
 | lapin-ux-osd (cosmic-osd 4f96e98) | 1 | Volume/brightness pop-ups, admin prompt (own code in `src/lapin.rs`) |

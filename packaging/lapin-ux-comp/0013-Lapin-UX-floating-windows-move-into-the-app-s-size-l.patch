@@ -1,0 +1,148 @@
+From b4280d51ba6e79182adacf387811fbfcc519b72e Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Tue, 8 Dec 2026 19:39:12 +0800
+Subject: [PATCH] Lapin UX: floating windows move into the app's size limits
+
+COSMIC flags floating windows as tiled so their corners can be clipped,
+and an app can't resize a window flagged as tiled. In the Lapin session,
+when an app changes its window's minimum or maximum size and a floating
+window (not maximized, fullscreen, snapped or being resized) no longer
+fits them, resize it to fit, keeping its top-left corner inside the free
+part of the output. Limits an app sets on its first commit are only
+noted, so opening windows don't move.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/shell/layout/floating/mod.rs   | 87 ++++++++++++++++++++++++++++++
+ src/wayland/handlers/compositor.rs | 10 ++++
+ 2 files changed, 97 insertions(+)
+
+diff --git a/src/shell/layout/floating/mod.rs b/src/shell/layout/floating/mod.rs
+index 672d8932..ce746856 100644
+--- a/src/shell/layout/floating/mod.rs
++++ b/src/shell/layout/floating/mod.rs
+@@ -180,6 +180,40 @@ mod remembered {
+     }
+ }
+ 
++/// Lapin UX: the minimum and maximum size a window's app last asked for.
++#[derive(Default)]
++struct SizeLimits(std::sync::Mutex<Option<(Size<i32, Logical>, Size<i32, Logical>)>>);
++
++/// Lapin UX: whether the app of `mapped` changed its window's minimum or
++/// maximum size since the last commit. The first limits seen are only noted:
++/// the window was sized for them when it opened. While a resize the
++/// compositor asked for is still on its way, it waits and asks again at the
++/// next commit. Always false outside the Lapin session.
++pub fn size_limits_changed(mapped: &CosmicMapped) -> bool {
++    if !lapin_session() {
++        return false;
++    }
++    let limits = (
++        mapped.min_size().unwrap_or_default(),
++        mapped.max_size().unwrap_or_default(),
++    );
++    let window = mapped.active_window();
++    let seen = window.user_data().get_or_insert_threadsafe(SizeLimits::default);
++    let mut seen = seen.0.lock().unwrap();
++    match *seen {
++        None => {
++            *seen = Some(limits);
++            false
++        }
++        Some(last) if last == limits => false,
++        Some(_) if !mapped.latest_size_committed() => false,
++        Some(_) => {
++            *seen = Some(limits);
++            true
++        }
++    }
++}
++
+ /// Lapin UX: running in the Lapin UX session (its changes stay out of
+ /// COSMIC's own session).
+ fn lapin_session() -> bool {
+@@ -1287,6 +1321,59 @@ impl FloatingLayout {
+         true
+     }
+ 
++    /// Lapin UX: an app changed the minimum or maximum size of its floating
++    /// window (see `size_limits_changed`). If the window no longer fits them,
++    /// it's resized into them. It keeps its top-left corner and moves only as
++    /// far as it needs to stay inside the work area.
++    pub fn fit_to_size_limits(&mut self, mapped: &CosmicMapped) {
++        if mapped.is_maximized(true)
++            || mapped.is_fullscreen(true)
++            || mapped.floating_tiled.lock().unwrap().is_some()
++            || mapped.resize_state.lock().unwrap().is_some()
++        {
++            return;
++        }
++        let Some(geo) = self.space.element_geometry(mapped) else {
++            return;
++        };
++        // A zero in either direction means no limit there.
++        let min = mapped.min_size().unwrap_or_default();
++        let max = mapped.max_size().unwrap_or_default();
++        let fit = |len: i32, least: i32, most: i32| {
++            let len = if most > 0 { len.min(most) } else { len };
++            if least > 0 { len.max(least) } else { len }
++        };
++        let size = Size::<i32, Logical>::from((
++            fit(geo.size.w, min.w, max.w),
++            fit(geo.size.h, min.h, max.h),
++        ));
++        if size == geo.size {
++            return;
++        }
++
++        let output = self.space.outputs().next().unwrap().clone();
++        let zone = layer_map_for_output(&output).non_exclusive_zone();
++        let loc = Point::<i32, Logical>::from((
++            geo.loc
++                .x
++                .min(zone.loc.x + zone.size.w - size.w)
++                .max(zone.loc.x),
++            geo.loc
++                .y
++                .min(zone.loc.y + zone.size.h - size.h)
++                .max(zone.loc.y),
++        ));
++
++        mapped.set_geometry(Rectangle::new(loc, size).as_local().to_global(&output));
++        mapped.configure();
++        if loc != geo.loc {
++            if let Some(at) = self.space.element_location(mapped) {
++                self.space
++                    .map_element(mapped.clone(), at + (loc - geo.loc), false);
++            }
++        }
++    }
++
+     pub fn toggle_stacking(
+         &mut self,
+         mapped: &CosmicMapped,
+diff --git a/src/wayland/handlers/compositor.rs b/src/wayland/handlers/compositor.rs
+index 0e5b152f..14a02139 100644
+--- a/src/wayland/handlers/compositor.rs
++++ b/src/wayland/handlers/compositor.rs
+@@ -355,6 +355,16 @@ impl CompositorHandler for State {
+                     element.clone(),
+                     &mut shell,
+                 );
++                // Lapin UX: a floating window follows its app's new minimum
++                // and maximum size (an app can't resize a window flagged as
++                // tiled, and floating windows are, for their clipped corners).
++                if crate::shell::layout::floating::size_limits_changed(&element) {
++                    if let Some(workspace) = shell.space_for_mut(&element) {
++                        if workspace.floating_layer.mapped().any(|m| m == &element) {
++                            workspace.floating_layer.fit_to_size_limits(&element);
++                        }
++                    }
++                }
+             }
+         }
+ 
+-- 
+2.56.1
+
