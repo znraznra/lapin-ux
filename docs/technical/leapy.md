@@ -1,6 +1,6 @@
 # Leapy (media player)
 
-Leapy, formerly Lapin Media Player, lives in its own repository, [znraznra/leapy](https://github.com/znraznra/leapy), under the GPL-3.0 licence, with its own README and PKGBUILD.
+Leapy, formerly Lapin Media Player, lives in its own repository, [znraznra/leapy](https://github.com/znraznra/leapy), under GPL-3.0-only, with its own README and PKGBUILD.
 
 `install.sh` installs it with Lapin UX: it clones the repository at the commit pinned in `install.sh` (`leapy_commit`), builds it and installs it in the same pacman step. The package is still called `lapin-media-player`. A copy you already have that is at least as new is left alone. `lapin-ux-uninstall` removes it along with Lapin UX's other packages. If your own copy came with a list of default apps that you changed, it is kept as `/usr/share/applications/mimeapps.list.pacsave`.
 
