@@ -10,7 +10,7 @@ Lapin UX is its own shell on top of cosmic-comp. Compositor changes stay in smal
 | lapin-ux-shell | Taskbar, Start, tray, quick settings, desktop icons, clipboard/emoji, Super+X, Run, Alt+Tab, Task view, snapping, snipping, Shut Down dialog, first-run defaults |
 | lapin-ux-notifyd | Notification server, toasts, centre, agenda, Focus |
 | lapin-ux-session | Starts compositor, supervises components, sign-in sound, exports `FONTCONFIG_FILE` |
-| lapin-ux-taskmgr / -control / -update / -welcome | Task Manager, Control Panel, Update, Get Started |
+| lapin-ux-control / -update / -welcome | Control Panel, Update, Get Started (Task Manager is its own package, `lapin-task-manager`) |
 
 ## Forks (patches against pinned COSMIC epoch-1.11.0 commits)
 | Package | Upstream pin | What the patches do |
