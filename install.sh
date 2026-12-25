@@ -89,7 +89,7 @@ trap restore_pkgver EXIT
 # failure here stops the install before anything is changed.
 explorer_repo=https://github.com/znraznra/lapin-explorer.git
 explorer_dir="${XDG_CACHE_HOME:-$HOME/.cache}/lapin-ux/lapin-explorer"
-explorer_commit=$(sed -n 's/^_explorer_commit=//p' packaging/arch/PKGBUILD | head -1)
+explorer_commit=$(sed -n 's/^_explorer_commit=//p' PKGBUILD | head -1)
 if [ -z "$explorer_commit" ]; then
     echo "packaging/arch/PKGBUILD has no _explorer_commit pin." >&2
     exit 1

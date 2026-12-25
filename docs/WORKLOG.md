@@ -66,6 +66,7 @@ The days Lapin UX was actually worked on, taken from the commit history of `main
 | Tue 8 Dec | Lapin Explorer (#71) moved into its own repository, [znraznra/lapin-explorer](https://github.com/znraznra/lapin-explorer), with its patches. `install.sh` clones it at the pinned commit, builds it and installs it with Lapin UX in one step. The repository has to be public before this lands (Refs #71). | None |
 | Fri 11 Dec | Lapin Media Player is now called [Leapy](https://github.com/znraznra/leapy). `install.sh` now installs it with Lapin UX, without its list of default apps, and the uninstaller removes it. Running `install.sh` again no longer stops on an already built Explorer. | Retest |
 | Sun 13 Dec | Notes (#224), the text and code editor that was waiting in PR #233, moved into its own repository with its history and is now called [Whisker](https://github.com/znraznra/whisker). `install.sh` installs it with Lapin UX, the uninstaller removes it, and inside the Lapin session only it is the default editor for text files. | Retest |
+| Fri 25 Dec | `install.sh` reads the Explorer pin from the right place again. Since 8 Dec it looked for `packaging/arch/PKGBUILD` after it had already moved into that folder, so a fresh install stopped with "no _explorer_commit pin" before building anything. | Retest |
 
 ## Phase dates
 
