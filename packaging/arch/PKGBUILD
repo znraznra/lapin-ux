@@ -10,8 +10,10 @@
 # Control Panel > Task Manager open nothing, and Lapin's default-app list names
 # Whisker for text files but no Whisker is installed, so the next default is
 # used. To add them by hand, build each one from its repository at the commit
-# pinned below (_explorer_commit, _taskmgr_commit) or in install.sh (Leapy,
-# Whisker) with makepkg -si.
+# pinned below (_explorer_commit, _taskmgr_commit) or in install.sh (Whisker)
+# with makepkg -si. Install Leapy only through install.sh: its own PKGBUILD
+# also installs a system-wide default-app list, which install.sh leaves out so
+# other desktops keep their own defaults.
 #
 # makepkg -s installs every dependency below from the Arch repositories
 # automatically; the font and both icon sets ship inside this repository,
