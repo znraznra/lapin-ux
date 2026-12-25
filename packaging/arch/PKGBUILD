@@ -1,7 +1,7 @@
 # Maintainer: CHANGE ME <you@example.com>
 #
 # Install Lapin UX with ./install.sh from the repository root. It builds this
-# PKGBUILD and also the apps that live in their own repositories (Explorer,
+# PKGBUILD and also the apps that live in their own repositories (Forage,
 # Leapy and Whisker), and installs them all in one pacman step.
 #
 #   cd packaging/arch && makepkg -si
@@ -53,10 +53,10 @@ _settings_commit=f1d00fc06e18203e880771617657067c10c43321
 # File dialogs: COSMIC's portal built against COSMIC Files plus our patch.
 _portal_commit=f448ddfb296bf7bb23517b24b2f532559a334a1c
 _files_commit=3cc4b8003e8d08349c7ced8a9cdd10cdfa45d38c
-# Explorer (lapin-explorer) lives in its own repository: its patches (the file
-# dialog footer and the Explorer series) are applied to the COSMIC Files
+# Forage, the file explorer, lives in its own repository: its patches (the
+# file dialog footer and the Forage series) are applied to the COSMIC Files
 # checkout above. install.sh builds it as its own package from the same pin.
-_explorer_commit=3d3da55d023d4ccc812e5692f3f5242a8e41a99d
+_forage_commit=41f0b2344f145f29b292fef8f462d336674fda4c
 source=("cosmic-comp::git+https://github.com/pop-os/cosmic-comp.git#commit=${_comp_commit}"
         "cosmic-greeter::git+https://github.com/pop-os/cosmic-greeter.git#commit=${_greeter_commit}"
         "cosmic-osk::git+https://github.com/pop-os/cosmic-osk.git#commit=${_osk_commit}"
@@ -64,7 +64,7 @@ source=("cosmic-comp::git+https://github.com/pop-os/cosmic-comp.git#commit=${_co
         "cosmic-settings::git+https://github.com/pop-os/cosmic-settings.git#commit=${_settings_commit}"
         "xdg-desktop-portal-cosmic::git+https://github.com/pop-os/xdg-desktop-portal-cosmic.git#commit=${_portal_commit}"
         "cosmic-files::git+https://github.com/pop-os/cosmic-files.git#commit=${_files_commit}"
-        "lapin-explorer::git+https://github.com/znraznra/lapin-explorer.git#commit=${_explorer_commit}")
+        "forage::git+https://github.com/znraznra/forage.git#commit=${_forage_commit}")
 sha256sums=('SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP')
 # !strip keeps the line tables Lapin's release profile adds, so crash
 # reports in ~/.local/state/lapin-ux name the code (#29).
@@ -130,9 +130,9 @@ prepare() {
     _patch_iced_a11y "$srcdir/cargo-settings"
     _patch_cryoglyph "$srcdir/cargo-settings"
 
-    # The file dialog footer and the Explorer series, from the lapin-explorer
+    # The file dialog footer and the Forage series, from the forage
     # repository (apply-patches.sh resets the checkout and checks its pin).
-    "$srcdir/lapin-explorer/apply-patches.sh" "$srcdir/cosmic-files"
+    "$srcdir/forage/apply-patches.sh" "$srcdir/cosmic-files"
     cd "$srcdir/cosmic-files"
     rm -f rust-toolchain rust-toolchain.toml
     cargo fetch --locked --target "$host"
@@ -352,7 +352,7 @@ package_lapin-ux-desktop-git() {
     install -Dm644 -t "$pkgdir/usr/share/applications" data/apps/*.desktop
     # Whisker as the default text editor, in the Lapin session only (desktop-specific list).
     install -Dm644 data/xdg/lapinux-mimeapps.list "$pkgdir/etc/xdg/lapinux-mimeapps.list"
-    # COSMIC's resolver (Explorer) lowercases all of XDG_CURRENT_DESKTOP
+    # COSMIC's resolver (Forage) lowercases all of XDG_CURRENT_DESKTOP
     # ("LapinUX:COSMIC") into one name instead of splitting it, so it reads this
     # name. Still only the Lapin session matches it, and the user's own list wins.
     ln -s lapinux-mimeapps.list "$pkgdir/etc/xdg/lapinux:cosmic-mimeapps.list"

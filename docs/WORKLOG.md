@@ -66,6 +66,7 @@ The days Lapin UX was actually worked on, taken from the commit history of `main
 | Tue 8 Dec | Lapin Explorer (#71) moved into its own repository, [znraznra/lapin-explorer](https://github.com/znraznra/lapin-explorer), with its patches. `install.sh` clones it at the pinned commit, builds it and installs it with Lapin UX in one step. The repository has to be public before this lands (Refs #71). | None |
 | Fri 11 Dec | Lapin Media Player is now called [Leapy](https://github.com/znraznra/leapy). `install.sh` now installs it with Lapin UX, without its list of default apps, and the uninstaller removes it. Running `install.sh` again no longer stops on an already built Explorer. | Retest |
 | Sun 13 Dec | Notes (#224), the text and code editor that was waiting in PR #233, moved into its own repository with its history and is now called [Whisker](https://github.com/znraznra/whisker). `install.sh` installs it with Lapin UX, the uninstaller removes it, and inside the Lapin session only it is the default editor for text files. | Retest |
+| Thu 24 Dec | Lapin Explorer (#71) is now called [Forage](https://github.com/znraznra/forage), and its repository moved to znraznra/forage (the old address redirects). `install.sh` builds the `forage` package, which replaces `lapin-explorer` in the same step, and inside the Lapin session the app is called Forage (search still finds it as Explorer). The uninstaller knows both names. | Retest |
 
 ## Phase dates
 

@@ -45,7 +45,8 @@ copy of, or a "road to", any other operating system.
    ```
    Same for cosmic-osk (6b146a2), greeter, comp, settings, libcosmic.
    cosmic-files (3cc4b80) is the exception: its patches live in the separate
-   `lapin-explorer` repository (`patches/dialog/` then `patches/explorer/`), and
+   `forage` repository (Forage, the file explorer, formerly `lapin-explorer`;
+   `patches/dialog/` then `patches/explorer/`), and
    `apply-patches.sh` there rebuilds the tree from its pinned commit.
    Regenerating patches (`git format-patch`) from an older checkout silently
    throws away later fixes. After regenerating, `git diff packaging/` must only
