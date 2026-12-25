@@ -2,7 +2,7 @@
 #
 # Install Lapin UX with ./install.sh from the repository root. It builds this
 # PKGBUILD and also the apps that live in their own repositories (Explorer,
-# Leapy and Whisker), and installs them all in one pacman step.
+# Leapy, Whisker and Glance), and installs them all in one pacman step.
 #
 #   cd packaging/arch && makepkg -si
 #
@@ -311,7 +311,7 @@ package_lapin-ux-desktop-git() {
 
     cd "$_src"
     local bin
-    for bin in lapin-ux-session lapin-ux-shell lapin-ux-notifyd lapin-ux-xembed lapin-ux-taskmgr lapin-ux-control lapin-ux-update lapin-ux-welcome lapin-ux-photos lapin-ux-snip-editor; do
+    for bin in lapin-ux-session lapin-ux-shell lapin-ux-notifyd lapin-ux-xembed lapin-ux-taskmgr lapin-ux-control lapin-ux-update lapin-ux-welcome lapin-ux-snip-editor; do
         install -Dm755 "$srcdir/target/release/$bin" "$pkgdir/usr/bin/$bin"
     done
     install -Dm755 data/session/start-lapin-ux        "$pkgdir/usr/bin/start-lapin-ux"

@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
 //! Snip editor (#78): a small app to mark up a screenshot with a pen and a
 //! highlighter, crop it, then copy or save it. It opens the picture named on
-//! the command line; the snipping tool's notification and Photos offer "Edit".
+//! the command line; the snipping tool's notification offers "Edit" and Glance
+//! offers "Mark up".
 //! Nothing leaves the computer. It writes no shared desktop setting.
 
 mod model;

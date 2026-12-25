@@ -1,10 +1,10 @@
 # Snip editor (`lapin-ux-snip-editor`)
 
-A small app to mark up a screenshot (#78): pen, highlighter, crop, undo and redo, then Copy or Save. COSMIC has no editor for snips, so this is a new app (app id `dev.lapinux.SnipEditor`, modelled on Photos).
+A small app to mark up a screenshot (#78): pen, highlighter, crop, undo and redo, then Copy or Save. COSMIC has no editor for snips, so this is a new app (app id `dev.lapinux.SnipEditor`, modelled on Photos, now Glance).
 
 **Ways in**
 - After a snip, the notification has an **Edit** button (`snip.rs` in the shell). It opens the editor on the saved file. The button stays on the notification in the notification centre.
-- Photos' viewer toolbar has an **Edit** button for the picture on screen.
+- Glance's viewer (formerly Photos) has a **Mark up** pen button for the picture on screen. Glance shows it only when the editor is installed, and not for pictures in its encrypted vault.
 - `lapin-ux-snip-editor <picture>` from a terminal or a launcher entry. Without a picture it says how to get one.
 - Not done: an Edit entry in Explorer's right-click menu. That is a patch in the Files fork, so it is its own piece of work.
 
@@ -25,4 +25,4 @@ A small app to mark up a screenshot (#78): pen, highlighter, crop, undo and redo
 - Icon-only buttons are named for screen readers, and the window is one group (`lapin_ux_ui::a11y`).
 
 **Coexistence**
-The editor writes no COSMIC or GTK setting and nothing else outside Pictures/Screenshots, so nothing is added to `items()` in `tools/lapin-ux-uninstall`. It replaces no COSMIC package, so it is not in `LAPIN_PKGS` or `STOCK`. It has no session gating, like Photos.
+The editor writes no COSMIC or GTK setting and nothing else outside Pictures/Screenshots, so nothing is added to `items()` in `tools/lapin-ux-uninstall`. It replaces no COSMIC package, so it is not in `LAPIN_PKGS` or `STOCK`. It has no session gating, like Glance.

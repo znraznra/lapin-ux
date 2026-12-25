@@ -10,7 +10,6 @@ members = [
     "crates/lapin-ux-control",
     "crates/lapin-ux-update",
     "crates/lapin-ux-welcome",
-    "crates/lapin-ux-photos",
     "crates/lapin-ux-snip-editor",
     "crates/lapin-ux-xembed",
 ]

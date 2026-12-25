@@ -39,6 +39,7 @@ Familiar frame (sidebar, Find a setting in the title bar, Home), cards for every
 - **Get Started**: Wi-Fi, light/dark, optional pointers.
 - **Leapy** (media player): installed with Lapin UX, from [its own repository](https://github.com/znraznra/leapy). It does not change your default apps.
 - **Whisker** (text and code editor): installed with Lapin UX, from [its own repository](https://github.com/znraznra/whisker). Inside the Lapin session it is the default for plain text, Markdown, logs, source code, JSON, TOML, YAML and CSV, unless you pick another app. Other desktops keep their own editor.
+- **Glance** (photos, formerly Photos): offline gallery and viewer, installed with Lapin UX from [its own repository](https://github.com/znraznra/glance).
 - Snipping (Super+Shift+S): rectangle, window, full screen. The notification's Edit button opens the snip editor (pen, highlighter, crop, undo, copy, save).
 - Clipboard history and emoji (Super+V, Super+.).
 

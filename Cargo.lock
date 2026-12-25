@@ -2990,25 +2990,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "lapin-ux-photos"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "chrono",
- "dirs",
- "futures",
- "image",
- "lapin-ux-core",
- "lapin-ux-ui",
- "libcosmic",
- "rustix 1.1.5",
- "serde_json",
- "tokio",
- "tracing",
- "tracing-subscriber",
-]
-
-[[package]]
 name = "lapin-ux-session"
 version = "0.1.0"
 dependencies = [

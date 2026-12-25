@@ -217,6 +217,48 @@ if [ -z "$whisker_have" ] || [ "$(vercmp "$whisker_have" "$whisker_ver")" -lt 0 
     fi
 fi
 
+# Glance, the photo gallery and viewer (formerly Photos), comes from its own
+# repository at the commit pinned here. It makes itself the default image
+# viewer nowhere. A copy that is already installed and at least as new is left
+# as it is.
+glance_repo=https://github.com/znraznra/glance.git
+glance_commit=277814cf05a04e401bf59d4650c46310185b2000
+glance_dir="${XDG_CACHE_HOME:-$HOME/.cache}/lapin-ux/glance"
+if [ ! -d "$glance_dir/.git" ]; then
+    git clone -q "$glance_repo" "$glance_dir" || {
+        echo "Couldn't download Glance from $glance_repo." >&2
+        exit 1
+    }
+fi
+git -C "$glance_dir" fetch -q origin || {
+    echo "Couldn't update Glance from $glance_repo." >&2
+    exit 1
+}
+git -C "$glance_dir" checkout -q -f --detach "$glance_commit" || {
+    echo "Glance has no commit $glance_commit." >&2
+    exit 1
+}
+glance_ver="$(sed -n 's/^version *= *"\(.*\)"/\1/p' "$glance_dir/Cargo.toml" | head -1)"
+glance_ver+=".r$(git -C "$glance_dir" rev-list --count HEAD).g$(git -C "$glance_dir" rev-parse --short=7 HEAD)"
+glance_have=$(pacman -Q glance 2>/dev/null | cut -d' ' -f2) || glance_have=
+glance_built=()
+if [ -z "$glance_have" ] || [ "$(vercmp "$glance_have" "$glance_ver")" -lt 0 ]; then
+    rc=0
+    (cd "$glance_dir/packaging/arch" && makepkg -s --noconfirm --needed --nocheck) || rc=$?
+    if [ "$rc" -ne 0 ] && [ "$rc" -ne 13 ]; then
+        echo "Couldn't build Glance. Nothing was installed." >&2
+        exit 1
+    fi
+    mapfile -t glance_pkgs < <(cd "$glance_dir/packaging/arch" && makepkg --packagelist)
+    for f in "${glance_pkgs[@]}"; do
+        [ -f "$f" ] && glance_built+=("$f")
+    done
+    if [ ${#glance_built[@]} -eq 0 ]; then
+        echo "Glance's build didn't produce a package." >&2
+        exit 1
+    fi
+fi
+
 # Build (pulling in build dependencies), then install in one pacman step.
 # Some of Lapin UX's packages stand in for COSMIC's own parts (its portal,
 # greeter, OSD, touch keyboard, Settings). When the stock one is installed,
@@ -240,7 +282,7 @@ fi
 restore_pkgver
 built=()
 for f in "${want[@]}"; do [ -f "$f" ] && built+=("$f"); done
-built+=("${explorer_built[@]}" "${leapy_built[@]}" "${whisker_built[@]}")
+built+=("${explorer_built[@]}" "${leapy_built[@]}" "${whisker_built[@]}" "${glance_built[@]}")
 if [ ${#built[@]} -eq 0 ]; then
     echo "The build didn't produce any packages." >&2
     exit 1
