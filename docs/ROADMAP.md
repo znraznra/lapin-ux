@@ -9,7 +9,7 @@ The work is split into four phases. Green is done, yellow is partly done, grey i
 | 1. Core desktop | Taskbar, Start, notifications, tray, wallpaper and theme | `██████████` 12 of 12 |
 | 2. Settings and multitasking | Settings, quick settings, notification centre, Alt+Tab, Task view, snapping | `██████████` 9 of 9 |
 | 3. System apps | File Explorer, Update, Control Panel | `███████░░░` 4 of 6, 1 partly |
-| 4. Zero learning curve | Lock and sign-in, Task Manager, snipping, touch keyboard, accessibility, sounds… | `████████░░` 15 of 19, 2 partly |
+| 4. Zero learning curve | Lock and sign-in, Task Manager, snipping, touch keyboard, accessibility, sounds… | `████████░░` 16 of 19, 3 partly |
 
 *Last updated: 8 November 2026 (progress figures as of build `41a45cf`).*
 
@@ -17,8 +17,8 @@ The work is split into four phases. Green is done, yellow is partly done, grey i
 flowchart LR
     P1["Phase 1<br/>Core desktop"]:::done --> P2["Phase 2<br/>Settings and multitasking"]:::done --> P3["Phase 3<br/>System apps"]:::partly --> P4["Phase 4<br/>Zero learning curve"]:::mostly
     P3 -.- FE["File Explorer"]:::todo
-    P4 -.- ST["Store"]:::todo
-    P4 -.- MK["Snip markup editor"]:::todo
+    P4 -.- ST["Store"]:::partly
+    P4 -.- MK["Snip markup editor"]:::done
     classDef done fill:#2e7d32,color:#fff,stroke:#1b5e20
     classDef mostly fill:#9e9d24,color:#fff,stroke:#827717
     classDef partly fill:#f9a825,color:#000,stroke:#f57f17
@@ -45,7 +45,6 @@ In this order:
 
 1. **Retest on real hardware** ([#70](https://github.com/znraznra/lapin-ux/issues/70)). Help here is the most valuable thing right now; see [CONTRIBUTING.md](../CONTRIBUTING.md).
 2. **File Explorer** ([#71](https://github.com/znraznra/lapin-ux/issues/71)), then the **Store** ([#77](https://github.com/znraznra/lapin-ux/issues/77)).
-3. **Snip markup editor** ([#78](https://github.com/znraznra/lapin-ux/issues/78)).
 
 ## Phase 1 — core desktop (done)
 
@@ -83,7 +82,7 @@ In this order:
 - [x] Firmware updates (BIOS, SSDs, docks) *(not yet tried with real firmware)*
 - [x] Control Panel — every item opens the matching Settings page
 
-## Phase 4 — zero learning curve (15 of 19, 2 partly)
+## Phase 4 — zero learning curve (16 of 19, 3 partly)
 
 - [x] Night light and desktop peek
 - [x] Touchpad gestures *(untested on a real touchpad)*
@@ -96,12 +95,12 @@ In this order:
 - [x] Task Manager: Processes, Performance, Startup apps, Details
 - [x] Task Manager: Users and Services tabs
 - [x] Snipping: rectangle, window, full screen
-- [ ] Snip markup editor (pen, highlighter, crop)
+- [x] Snip markup editor (pen, highlighter, crop)
 - [x] Keyboard layout switcher and input methods (Japanese, Chinese…)
 - [x] Touch keyboard
 - [~] Magnifier and colour filters; Narrator — *paused for now (it didn't work reliably); contrast themes off for now: none of our own yet*
 - [x] System sounds and pointers (style, busy colour and size in Settings)
-- [ ] **Store**
+- [~] **Store** (first stage built: fork, session gating, Home and Library names, packaging; the rest is tracked on #77)
 - [x] A clear admin prompt
 - [x] Richer file preview in search
 
